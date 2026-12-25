@@ -41,7 +41,11 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tupl
 from lipi.repair import drawn_forms, find_repairs, single_repairs
 from lipi.wordlist import default_words, is_known
 
-_WORD_RE = re.compile(r"[\u0900-\u0963\u0970-\u097f]+")
+# Not the pieces of a word that lost a letter (U+FFFD): क�ा is not the words क and ा.
+_WORD_RE = re.compile(
+    "(?<![\u0900-\u0963\u0970-\u097f\ufffd])[\u0900-\u0963\u0970-\u097f]+"
+    "(?![\u0900-\u0963\u0970-\u097f\ufffd])"
+)
 # Devanagari consonants: 0915-0939 (क-ह) + 0958-095F (precomposed nukta forms क़-य़)
 _CONS_CLASS = "\u0915-\u0939\u0958-\u095f"
 _DEVA_MARKS = "\u093c\u0901\u0902\u0903\u093e\u093f\u0940\u0941\u0942\u0943\u0947\u0948\u0949\u094b\u094c\u094d"

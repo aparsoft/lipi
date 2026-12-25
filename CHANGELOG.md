@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.1.2] - 2026-12-25
+
+### Added
+- `safe` and `aggressive` take out a piece that repeats the end of the known word before it: `पृथ्वी ी`, `क्या या`, `शब्द द`. Words that can stand there stay (`अनुमान न`, `कभी भी`, `लड़के के`), and so do letter lists (`आम म`) and named letters (`और र`). A letter after a word with a plain ending (`विद्यालय य`) goes only when the text has at least three certain cases.
+- U+FFFD after `ि`, `ं`, `ँ` or a syllable like `र्चा` is removed when that gives a known word (`वि�भाज्य`, `चर्चा�`). Anywhere else it stands for a lost letter (`क�ा` is कक्षा, not का): the word is left and is in `correction_stats["unresolved"]`.
+- `थाथा`, `थाथू`, `मिट्टू`, `वीथी`, `वीथियाँ`, `वीथियों`, `मंडूकक` and `काननपुर` are known words.
+
+### Changed
+- `थाथा` is no longer read as a doubled `था`.
+
+### Fixed
+- `ा` followed by `े`, `ै` or `ॅ` is stored as `ो`, `ौ` or `ॉ` (`भाेजन` is `भोजन`), in every mode.
+- No mode and neither corrector changes the pieces around a U+FFFD as if they were words.
+
 ## [1.1.1] - 2026-12-25
 
 ### Added

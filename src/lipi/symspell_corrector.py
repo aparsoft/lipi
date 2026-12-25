@@ -38,7 +38,11 @@ from lipi.wordlist import FREQ_DICTIONARY, default_words, is_known
 
 logger = logging.getLogger(__name__)
 
-_WORD_RE = re.compile(r"[\u0900-\u0963\u0970-\u097f]+")
+# Not the pieces of a word that lost a letter (U+FFFD): क�ा is not the words क and ा.
+_WORD_RE = re.compile(
+    "(?<![\u0900-\u0963\u0970-\u097f\ufffd])[\u0900-\u0963\u0970-\u097f]+"
+    "(?![\u0900-\u0963\u0970-\u097f\ufffd])"
+)
 DEFAULT_FREQ_DICTIONARY = FREQ_DICTIONARY
 
 

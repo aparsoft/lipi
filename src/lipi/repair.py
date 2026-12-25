@@ -14,6 +14,16 @@ the next consonant; move every ``ि`` that stands before its consonant (``ि�
 ``चर्चा``), as some PDFs store them; join a word that was split by a space. A word can
 be damaged in several places, so repairs are combined; the smallest number of them that
 reaches a known word counts, and at that number there must be only one answer.
+
+Two more kinds of damage stand beside a word, not in it:
+
+* a piece of the word before it, repeated after a space (``पृथ्वी ी``, ``शब्द द``). It is
+  taken out when the word before it is known and the piece is no word there; see
+  :func:`_is_echo`.
+* the lost-letter symbol U+FFFD. After ``ि``, ``ं``, ``ँ`` or a syllable like ``र्चा`` it is
+  an extra (``वि�भाज्य``, ``चर्चा�``) and goes when that gives a known word. After a letter it
+  stands for a letter that is gone: ``क�ा`` is कक्षा, not का. Such a word is left and
+  reported; only impossible spellings beside the symbol are repaired.
 """
 
 from __future__ import annotations
@@ -24,10 +34,12 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Collection, Dict, List, Optional, Set, Tuple
 
-from lipi.wordlist import is_known, normalize_word
+from lipi.wordlist import default_frequencies, is_known, normalize_word
 
 WORD_CHARS = "\u0900-\u0963\u0970-\u097f"
-_TOKEN_RE = re.compile(f"[{WORD_CHARS}\u200c\u200d]*[{WORD_CHARS}][{WORD_CHARS}\u200c\u200d]*")
+LOST = "\ufffd"
+_PART = f"[{WORD_CHARS}\u200c\u200d{LOST}]*"
+_TOKEN_RE = re.compile(f"{_PART}[{WORD_CHARS}]{_PART}|(?<!\\w){LOST}+(?!\\w)")
 # Engines split a word after a halant or one of these signs (संके त, सुकु मार) ...
 _SPLIT_LEFT_RE = re.compile("[\u094d\u0941\u0942\u0943\u0947\u0948\u0902\u093f]$")
 # ... or in front of a conjunct (प्र श्न), or around a single letter (ग्या र ह).
@@ -58,7 +70,7 @@ _ENDS_IN_R = frozenset("पुनर् अंतर् अन्तर् न�
 
 # A whole word said twice is often real (चोंचों, लीली), so it is only halved when
 # the half is one of these, which nobody writes twice without a space.
-_HALVES = frozenset("है हूँ हैं था थी थे या में से की हो तो ये".split())
+_HALVES = frozenset("है हूँ हैं थी थे या में से की हो तो ये".split())
 
 # Spellings that no Hindi word has.
 _MALFORMED_RE = re.compile(
@@ -69,6 +81,24 @@ _MALFORMED_RE = re.compile(
     "|[\u0904-\u0914][\u093c\u093e-\u094d]"  # full vowel, then a vowel sign
     "|[^कखगजडढफय]\u093c"  # nukta on a letter that has none
 )
+
+_STARTS_WITH_SIGN_RE = re.compile(f"^{_SIGN}")
+# In चर्चा� the र् is there, so nothing is lost. In चचा� the symbol is the र्.
+_EXTRA_LOST_RE = re.compile(f"(?:[िंँ]|र्{_CLUSTER}ा+){LOST}")
+_LOST_LETTER_RE = re.compile(f"(?<!{_SIGN})(?<!{LOST}){LOST}|^{_SIGN}")
+_BESIDE_LOST_RE = re.compile(f"[^{LOST}]+")
+
+# Short words that can follow a word with the same ending (अनुमान न, रस्सी सी, मुर्गा गा).
+# Other syllables count as words when web text has them this often.
+_SHORT_WORDS = frozenset("न व आ ए ओ गा बो ढो छू खे पे ते री".split())
+_SHORT_WORD_COUNT = 1000
+# Common enough in web text (वी as an initial), but not as a word after पृथ्वी or अच्छा.
+_NOT_SHORT_WORDS = frozenset("वी छा".split())
+# क्या या कैसे is a real question; any other क्या या is क्या with its end repeated.
+_AFTER_KYA_YA = frozenset("क्यों कैसे कैसा कैसी कौन कब कहाँ कहां किसे किस कितना कितने कितनी नहीं".split())
+# A letter after one of these is the letter itself: 'अक्षर र', 'त् और र'.
+_NAMES_A_LETTER = frozenset("और या अक्षर अक्षरों वर्ण वर्णों व्यंजन स्वर मात्रा शब्दांश ध्वनि".split())
+_MIN_ECHOES = 3
 
 _MIN_DRAWN = 3
 _MAX_STEPS = 6
@@ -101,7 +131,10 @@ def is_malformed(word: str) -> bool:
 def looks_damaged(word: str) -> bool:
     """True when *word* repeats a unit or has an impossible spelling. Real words can repeat too."""
     return (
-        is_malformed(word) or has_drawn_r(word) or bool(single_repairs(normalize_word(word)))
+        LOST in word
+        or is_malformed(word)
+        or has_drawn_r(word)
+        or bool(single_repairs(normalize_word(word)))
     )
 
 
@@ -149,6 +182,14 @@ def drawn_forms(word: str, drawn_i: bool = False, drawn_r: bool = False) -> Set[
     return forms - {word}
 
 
+def drop_extra_lost(word: str) -> Optional[str]:
+    """*word* without U+FFFD, or None when the symbol may stand for a letter that is gone."""
+    word = normalize_word(word)
+    if not _EXTRA_LOST_RE.search(word) or _LOST_LETTER_RE.search(word):
+        return None
+    return word.replace(LOST, "")
+
+
 def find_repairs(
     word: str, words: Collection[str], drawn_i: bool = False, drawn_r: bool = False
 ) -> Tuple[str, ...]:
@@ -158,6 +199,13 @@ def find_repairs(
     after its letter, so that ``किवता`` may be read as ``कविता`` and ``शीषर्क`` as
     ``शीर्षक``. ``िलए`` and ``चचार्`` show it by themselves.
     """
+    if LOST in word:
+        plain = drop_extra_lost(word)
+        if plain is None:
+            return ()
+        if is_known(plain, words):
+            return (plain,)
+        word = plain
     if is_known(word, words):
         return ()
     word = normalize_word(word)
@@ -220,6 +268,7 @@ def repair_text(text: str, words: Collection[str]) -> Tuple[str, RepairReport]:
         found = repairs(word)
         return found[0] if len(found) == 1 else None
 
+    echoes = _find_echoes(text, tokens, answer, known)
     out: List[str] = []
     position = 0
     index = 0
@@ -233,11 +282,13 @@ def repair_text(text: str, words: Collection[str]) -> Tuple[str, RepairReport]:
             if not known(word):
                 report.unknown_tokens += 1
                 if new is None:
-                    new = word
+                    new = _repair_beside_lost(word, answer) if LOST in word else word
                     if looks_damaged(word):
-                        report.unresolved[word] += 1
+                        report.unresolved[new] += 1
                         if repairs(word):
                             report.options[word] = repairs(word)
+        while index + used in echoes:
+            used += 1
         end = tokens[index + used - 1].end()
         old = text[token.start() : end]
         if new != old:
@@ -247,6 +298,76 @@ def repair_text(text: str, words: Collection[str]) -> Tuple[str, RepairReport]:
         index += used
     out.append(text[position:])
     return "".join(out), report
+
+
+def _repair_beside_lost(word: str, answer) -> str:
+    """*word* with the impossible spellings beside its U+FFFD repaired: ``पप�ोंों`` keeps ``पप``."""
+
+    def repair(match: re.Match) -> str:
+        part = match.group(0)
+        return (is_malformed(part) and answer(part)) or part
+
+    return _BESIDE_LOST_RE.sub(repair, word)
+
+
+def _find_echoes(text: str, tokens, answer, known) -> Set[int]:
+    """Indexes of the tokens that only repeat the end of the word before them."""
+    sure: Set[int] = set()
+    likely: Set[int] = set()
+    left = ""
+    for index, token in enumerate(tokens):
+        piece = normalize_word(token.group(0))
+        before = tokens[index - 1] if index else None
+        if before and _JOIN_GAP_RE.fullmatch(text[before.end() : token.start()]):
+            after = tokens[index + 1].group(0) if index + 1 < len(tokens) else ""
+            verdict = _is_echo(left, piece, after, known)
+            if verdict and not _STARTS_WITH_SIGN_RE.match(piece):
+                if _is_letter_list(text, token):
+                    verdict = None
+            if verdict:
+                (sure if verdict == "sure" else likely).add(index)
+                continue  # the next piece may repeat the same word
+        left = normalize_word(answer(token.group(0)) or "")
+    return sure | likely if len(sure) >= _MIN_ECHOES else sure
+
+
+def _is_echo(left: str, piece: str, after: str, known) -> Optional[str]:
+    """Does *piece* repeat the end of the known word *left*? ``"sure"``, ``"likely"`` or None.
+
+    A likely one (``विद्यालय य``) is only taken out of a text that has sure ones too: in a
+    clean primer the letter can be meant.
+    """
+    if not left or left == piece or not left.endswith(piece) or not _UNIT_RE.fullmatch(piece):
+        return None
+    if _STARTS_WITH_SIGN_RE.match(piece):
+        return None if left == "मात्रा" else "sure"  # 'आ की मात्रा ा' names the sign
+    if left == "क्या":  # the piece is या
+        return None if normalize_word(after) in _AFTER_KYA_YA else "sure"
+    if _is_short_word(piece) or left in _NAMES_A_LETTER:
+        return None
+    if after and not known(after) and known(piece + after):
+        return None  # the start of the next word
+    return "sure" if left.endswith("्" + piece) else "likely"
+
+
+def _is_short_word(piece: str) -> bool:
+    if piece in _SHORT_WORDS:
+        return True
+    if len(piece) == 1 or piece in _NOT_SHORT_WORDS:
+        return False
+    return default_frequencies().get(piece, 0) >= _SHORT_WORD_COUNT
+
+
+def _is_letter_list(text: str, token) -> bool:
+    """True on a line of nothing but words and letters: ``आम म  जल ल``."""
+    start = text.rfind("\n", 0, token.start()) + 1
+    end = text.find("\n", token.end())
+    line = [m.group(0) for m in _TOKEN_RE.finditer(text[start : end if end >= 0 else len(text)])]
+    letters = line[1::2]
+    if len(line) % 2 or any(len(x) > 1 or _STARTS_WITH_SIGN_RE.match(x) for x in letters):
+        return False
+    # One pair alone is a list when the word is a plain one; 'शब्द द' is damage.
+    return len(line) > 2 or not line[0].endswith("्" + line[1])
 
 
 def _stores_drawn(tokens: List[str], sign: str, shows, words: Collection[str], known) -> bool:

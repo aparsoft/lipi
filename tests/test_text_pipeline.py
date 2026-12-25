@@ -26,11 +26,11 @@ def test_clean_extracted_text_converts_legacy_font_input():
 
 
 def test_clean_extracted_text_collapses_duplicated_auxiliary_tokens():
-    raw_text = "यह सही हैहै और वह वहाँ थाथा"
+    raw_text = "यह सही हैहै और वह वहाँ थीथी"
 
     result = clean_extracted_text(raw_text, correction_mode="none")
 
-    assert result["cleaned_text"] == "यह सही है और वह वहाँ था"
+    assert result["cleaned_text"] == "यह सही है और वह वहाँ थी"
     assert result["stages_applied"] == ["post_process"]
 
 

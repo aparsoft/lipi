@@ -9,10 +9,12 @@ import re
 from collections import Counter, defaultdict
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
-from lipi.repair import find_repairs, is_malformed, looks_damaged, repair_text
+from lipi.repair import LOST, find_repairs, is_malformed, looks_damaged, repair_text
 from lipi.wordlist import default_words, is_known, normalize_word
 
-_WORD_RE = re.compile(r"[\u0900-\u0963\u0970-\u097f]+")
+_WORD_RE = re.compile("[\u0900-\u0963\u0970-\u097f]+")
+# With U+FFFD, so that क�ा is one damaged word and not the words क and ा.
+_TOKEN_RE = re.compile("[\u0900-\u0963\u0970-\u097f\ufffd]+")
 _DUPLICATE_MARKS_RE = re.compile(r"([ँंः़ािीुूृेैोौ्])\1+")
 _SPURIOUS_NUKTA_RE = re.compile(r"[क-ह](?:्)?़")
 _NONSTANDARD_NUKTA_RE = re.compile(r"[ञचछझटठतथदधनपबभमयरलवशषसहव](?:्)?़")
@@ -119,7 +121,7 @@ def build_contextual_lexicon(
     base_words = base_lexicon or set()
 
     for text in texts:
-        for token in _WORD_RE.findall(text):
+        for token in _TOKEN_RE.findall(text):
             if len(token) < min_token_length:
                 continue
             if token in base_words:
@@ -363,6 +365,8 @@ class HindiLexiconCorrector:
 
             def replace_token(match: re.Match) -> str:
                 token = match.group(0)
+                if LOST in token:
+                    return token
                 if token not in answers:
                     answer = self._suggest_exact(token)
                     if answer is None and self._should_consider(token, min_token_length):
@@ -375,7 +379,7 @@ class HindiLexiconCorrector:
                 report.unresolved.pop(token, None)
                 return answer
 
-            text = _WORD_RE.sub(replace_token, text)
+            text = _TOKEN_RE.sub(replace_token, text)
 
         corrections.extend({"from": old, "to": new} for old, new in list(changed)[:20])
         stats["tokens_seen"] = report.tokens_seen

@@ -50,6 +50,12 @@ _COMMON_WORD_COUNT = 300
 _TOKEN_RE = re.compile(f"[{_DEVA_TOKEN_CHARS}]+")
 # Two code points that look the same as one letter: अ + ा is आ.
 _SPLIT_VOWELS = (("अा", "आ"), ("अो", "ओ"), ("अौ", "औ"), ("अॉ", "ऑ"))
+# ... and ा + े is ो. An engine can repeat either sign (छााेटों).
+_SPLIT_SIGNS = (
+    (re.compile("ा+([ंँ]?)े+"), r"ो\1"),
+    (re.compile("ा+([ंँ]?)ै+"), r"ौ\1"),
+    (re.compile("ा+([ंँ]?)ॅ+"), r"ॉ\1"),
+)
 _DUPLICATE_HALANT_RE = re.compile(r"्{2,}")
 _HALANT_DUPLICATE_CONSONANT_RE = re.compile(
     rf"्([{_CONS_RANGE}\u0958-\u095f])\1"
@@ -256,7 +262,7 @@ class HindiPreprocessor:
 
     @staticmethod
     def clean_characters(text: str) -> str:
-        """Drop control characters and stray joiners; use one code point for आ, ओ, औ, ऑ.
+        """Drop control characters and stray joiners; use one code point for आ, ओ, औ, ऑ, ो, ौ, ॉ.
 
         This changes how text is encoded, never which word it is.
         """
@@ -264,6 +270,8 @@ class HindiPreprocessor:
         text = _STRAY_ZWJ_RE.sub("", text)
         for pair, letter in _SPLIT_VOWELS:
             text = text.replace(pair, letter)
+        for pair_re, sign in _SPLIT_SIGNS:
+            text = pair_re.sub(sign, text)
         return text
 
     @staticmethod
