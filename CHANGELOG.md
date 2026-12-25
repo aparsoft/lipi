@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.1.1] - 2026-12-25
+
+### Added
+- Repair for PDFs that store `र्` after the letter it is drawn over (`चचार्` for `चर्चा`), under the same rule: the word must be unknown and exactly one repair must give a known word. A word such as `शीषर्क`, which does not show the damage by itself, is changed only when most words with `र्` in the same text have it.
+
+### Changed
+- The `lipi.candidates` rule `undo_drawn_i` is now `undo_drawn_signs` and covers `र्` too.
+
 ## [1.1.0] - 2026-12-25
 
 ### Added

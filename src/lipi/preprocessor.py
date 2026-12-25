@@ -19,7 +19,7 @@ from typing import Dict, List, Tuple
 
 from lipi._latin import protected_spans
 from lipi.mappings import FONT_MAPPINGS
-from lipi.repair import find_repairs, has_drawn_i
+from lipi.repair import find_repairs, has_drawn_i, has_drawn_r
 from lipi.wordlist import default_frequencies, default_words, is_known
 
 logger = logging.getLogger(__name__)
@@ -298,15 +298,15 @@ class HindiPreprocessor:
             # अर्थात् and पश्चात् end in a halant; प्रस् in 'प्रस् तुत' is a piece.
             return match.group(0) if is_known(match.group(1), words) else match.group(1)
 
-        def put_i_in_place(match: re.Match) -> str:
+        def put_signs_in_place(match: re.Match) -> str:
             # Before the rules below, which would drop the ि of िलए.
             word = match.group(0)
-            found = find_repairs(word, words) if has_drawn_i(word) else ()
+            found = find_repairs(word, words) if has_drawn_i(word) or has_drawn_r(word) else ()
             return found[0] if len(found) == 1 else word
 
         text = HindiPreprocessor.clean_characters(text)
         text = text.replace("एक़", "एक")
-        text = _TOKEN_RE.sub(put_i_in_place, text)
+        text = _TOKEN_RE.sub(put_signs_in_place, text)
         text = _DUPLICATE_HALANT_RE.sub("्", text)
         text = _DETACHED_AFTER_HALANT_RE.sub(attach_after_halant, text)
         text = _DETACHED_MARK_RE.sub(attach, text)

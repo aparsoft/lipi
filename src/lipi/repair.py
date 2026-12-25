@@ -10,8 +10,9 @@ reported in :attr:`RepairReport.unresolved`.
 
 Repairs: take out a repeated sign, consonant or syllable; move a doubled ``ि`` to
 the next consonant; move every ``ि`` that stands before its consonant (``िलए`` for
-``लिए``, as some PDFs store it); join a word that was split by a space. A word can be
-damaged in several places, so repairs are combined; the smallest number of them that
+``लिए``) and every ``र्`` that stands after the letter it is drawn over (``चचार्`` for
+``चर्चा``), as some PDFs store them; join a word that was split by a space. A word can
+be damaged in several places, so repairs are combined; the smallest number of them that
 reaches a known word counts, and at that number there must be only one answer.
 """
 
@@ -48,6 +49,12 @@ _DOUBLED_I_RE = re.compile(f"िि({_CLUSTER})(?!{_SIGN})")
 # consonant before it (िलए, पंिक्त). In किवता for कविता only the rest of the text shows it.
 _DRAWN_I_RE = re.compile(f"(?<![\u0915-\u0939\u0958-\u095f\u093cि])ि({_CLUSTER})")
 _I_CLUSTER_RE = re.compile(f"ि({_CLUSTER})")
+# The same PDFs store र् after the letter and signs it is drawn over. A र् at the end of
+# a word or before a sign shows it (चचार्, सवार्िधक); शीषर्क for शीर्षक does not.
+_DRAWN_R_RE = re.compile(f"(?<=[\u0904-\u0939\u0958-\u095f\u093c\u093e-\u094c])र्(?=$|{_SIGN})")
+_CLUSTER_R_RE = re.compile(f"({_CLUSTER}{_SIGN_NO_HALANT}*)र्")
+# Word parts that really end in र् (पुनर्-निर्माण).
+_ENDS_IN_R = frozenset("पुनर् अंतर् अन्तर् निर् दुर् चतुर् बहिर् प्रातर् स्वर् अहर्".split())
 
 # A whole word said twice is often real (चोंचों, लीली), so it is only halved when
 # the half is one of these, which nobody writes twice without a space.
@@ -63,7 +70,7 @@ _MALFORMED_RE = re.compile(
     "|[^कखगजडढफय]\u093c"  # nukta on a letter that has none
 )
 
-_MIN_DRAWN_I = 3
+_MIN_DRAWN = 3
 _MAX_STEPS = 6
 _MAX_FORMS = 3000
 
@@ -92,8 +99,10 @@ def is_malformed(word: str) -> bool:
 
 
 def looks_damaged(word: str) -> bool:
-    """True when *word* repeats a unit or is malformed. Real words can repeat too."""
-    return is_malformed(word) or bool(single_repairs(normalize_word(word)))
+    """True when *word* repeats a unit or has an impossible spelling. Real words can repeat too."""
+    return (
+        is_malformed(word) or has_drawn_r(word) or bool(single_repairs(normalize_word(word)))
+    )
 
 
 def has_drawn_i(word: str) -> bool:
@@ -106,20 +115,48 @@ def move_drawn_i(word: str) -> str:
     return _I_CLUSTER_RE.sub(r"\1ि", normalize_word(word))
 
 
-def drawn_i_forms(word: str) -> Set[str]:
-    """*word* with every ``ि`` moved, and with only the impossible ones moved.
+def has_drawn_r(word: str) -> bool:
+    """True when a ``र्`` in *word* has no letter after it to stand on, as in ``चचार्``."""
+    word = normalize_word(word)
+    return word not in _ENDS_IN_R and bool(_DRAWN_R_RE.search(word))
 
-    ``िलिखए`` needs the first (``लिखिए``), ``िवभिन्न`` the second (``विभिन्न``).
+
+def move_drawn_r(word: str) -> str:
+    """*word* with every ``र्`` moved in front of the letter it is drawn over."""
+
+    def put_in_front(match: re.Match) -> str:
+        # No word starts with र् and another consonant.
+        return "र्" + match.group(1) if match.start() else match.group(0)
+
+    return _CLUSTER_R_RE.sub(put_in_front, normalize_word(word))
+
+
+def drawn_forms(word: str, drawn_i: bool = False, drawn_r: bool = False) -> Set[str]:
+    """Readings of a *word* that stores ``ि`` and ``र्`` where they are drawn.
+
+    *drawn_i* and *drawn_r* say that the whole text does so. Without them the word has
+    to show it. ``िलिखए`` needs every ``ि`` moved (``लिखिए``), ``िवभिन्न`` only the
+    impossible one (``विभिन्न``), so both readings are given.
     """
     word = normalize_word(word)
-    return {move_drawn_i(word), _DRAWN_I_RE.sub(r"\1ि", word)} - {word}
+    shows_i = has_drawn_i(word)
+    forms = {word}
+    if drawn_r or shows_i or has_drawn_r(word):
+        forms.add(move_drawn_r(word))
+    if drawn_i or shows_i:
+        for form in tuple(forms):
+            forms |= {move_drawn_i(form), _DRAWN_I_RE.sub(r"\1ि", form)}
+    return forms - {word}
 
 
-def find_repairs(word: str, words: Collection[str], drawn_i: bool = False) -> Tuple[str, ...]:
+def find_repairs(
+    word: str, words: Collection[str], drawn_i: bool = False, drawn_r: bool = False
+) -> Tuple[str, ...]:
     """Known words that the fewest repairs of *word* reach. Empty for a known word.
 
-    *drawn_i* says that the text stores ``ि`` before its consonant, so that ``किवता``
-    may be read as ``कविता``. ``िलए`` shows it by itself.
+    *drawn_i* and *drawn_r* say that the text stores ``ि`` before its consonant or ``र्``
+    after its letter, so that ``किवता`` may be read as ``कविता`` and ``शीषर्क`` as
+    ``शीर्षक``. ``िलए`` and ``चचार्`` show it by themselves.
     """
     if is_known(word, words):
         return ()
@@ -128,8 +165,8 @@ def find_repairs(word: str, words: Collection[str], drawn_i: bool = False) -> Tu
     forms = {word}
     for step in range(_MAX_STEPS):
         forms = {new for form in forms for new in single_repairs(form)}
-        if step == 0 and (drawn_i or has_drawn_i(word)):
-            forms |= drawn_i_forms(word)
+        if step == 0:
+            forms |= drawn_forms(word, drawn_i, drawn_r)
         forms -= seen
         if not forms:
             break
@@ -171,8 +208,10 @@ def repair_text(text: str, words: Collection[str]) -> Tuple[str, RepairReport]:
     report.tokens_seen = len(tokens)
 
     known = lru_cache(maxsize=None)(lambda word: is_known(word, words))
-    drawn_i = _stores_drawn_i([token.group(0) for token in tokens], words, known)
-    repairs = lru_cache(maxsize=None)(lambda word: find_repairs(word, words, drawn_i))
+    texts = [token.group(0) for token in tokens]
+    drawn_i = _stores_drawn(texts, "ि", has_drawn_i, words, known)
+    drawn_r = _stores_drawn(texts, "र्", has_drawn_r, words, known)
+    repairs = lru_cache(maxsize=None)(lambda word: find_repairs(word, words, drawn_i, drawn_r))
 
     def answer(word: str) -> Optional[str]:
         """The word itself when known, its only repair, or None."""
@@ -210,17 +249,17 @@ def repair_text(text: str, words: Collection[str]) -> Tuple[str, RepairReport]:
     return "".join(out), report
 
 
-def _stores_drawn_i(tokens: List[str], words: Collection[str], known) -> bool:
-    """True when most words of the text that have a ``ि`` store it before its consonant."""
+def _stores_drawn(tokens: List[str], sign: str, shows, words: Collection[str], known) -> bool:
+    """True when most words of the text that have *sign* store it where it is drawn."""
     drawn = normal = 0
     for token in tokens:
-        if "ि" not in token:
+        if sign not in token:
             continue
-        if has_drawn_i(token):
-            drawn += is_known(move_drawn_i(token), words)
+        if shows(token):
+            drawn += any(is_known(form, words) for form in drawn_forms(token))
         else:
             normal += known(token)
-    return drawn >= _MIN_DRAWN_I and drawn > normal
+    return drawn >= _MIN_DRAWN and drawn > normal
 
 
 def _is_split(left: str, right: str, known) -> bool:

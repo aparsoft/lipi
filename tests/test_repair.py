@@ -161,6 +161,60 @@ class TestDrawnI:
         assert "किवता" in repair_text(page, default_words())[0]
 
 
+class TestDrawnR:
+    """The same PDFs store र् after the letter it is drawn over."""
+
+    @pytest.mark.parametrize(
+        "damaged, word",
+        [
+            ("चचार्", "चर्चा"),
+            ("कायर्", "कार्य"),
+            ("वषार्", "वर्षा"),
+            ("विद्याथीर्", "विद्यार्थी"),
+            ("ईष्यार्", "ईर्ष्या"),  # over a whole cluster
+            ("सिफ़र्", "सिर्फ़"),  # over a nukta
+            ("सवार्िधक", "सर्वाधिक"),  # र् and ि
+            ("मूितर्", "मूर्ति"),
+            ("िनभर्य", "निर्भय"),
+        ],
+    )
+    def test_moves_it_in_front_of_the_letter(self, damaged, word):
+        assert find_repairs(damaged, default_words()) == (word,)
+        assert repair_text(damaged, default_words())[0] == word
+
+    def test_every_entry_point(self):
+        from lipi import clean_extracted_text
+        from lipi.candidates import correct_text
+
+        for mode in ("none", "safe", "aggressive"):
+            result = clean_extracted_text("यह चचार् है", correction_mode=mode)
+            assert result["cleaned_text"] == "यह चर्चा है"
+        assert correct_text("यह चचार् है")[0] == "यह चर्चा है"
+
+    @pytest.mark.parametrize("word", ["पुनर्", "अंतर्", "अन्तर्", "निर्", "दुर्", "चतुर्", "अहर्"])
+    def test_word_parts_that_end_in_r_are_left(self, word):
+        # The list holds the misspelling पुर्न.
+        assert find_repairs(word, default_words() | {"पुर्न"}) == ()
+        assert repair_text(f"{word}-निर्माण", default_words())[0] == f"{word}-निर्माण"
+
+    def test_never_puts_it_at_the_start_of_a_word(self):
+        assert find_repairs("सर्", {"र्स"}) == ()
+
+    def test_unknown_result_is_left_and_reported(self):
+        text, report = repair_text("टप्पार्", {"राम"})
+        assert text == "टप्पार्"
+        assert dict(report.unresolved) == {"टप्पार्": 1}
+
+    def test_a_word_that_only_the_page_shows_to_be_damaged(self):
+        assert repair_text("शीषर्क", default_words())[0] == "शीषर्क"
+        page = "चचार् कायर् वषार् शीषर्क"
+        assert repair_text(page, default_words())[0] == "चर्चा कार्य वर्षा शीर्षक"
+
+    def test_a_mostly_normal_page_does_not_change_such_words(self):
+        page = "चचार् कायर् वषार् शीषर्क चर्चा कार्य वर्षा सर्दी"
+        assert "शीषर्क" in repair_text(page, default_words())[0]
+
+
 class TestWordList:
     def test_is_large_and_clean(self):
         words = default_frequencies()

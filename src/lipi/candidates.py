@@ -38,7 +38,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-from lipi.repair import drawn_i_forms, find_repairs, has_drawn_i, single_repairs
+from lipi.repair import drawn_forms, find_repairs, single_repairs
 from lipi.wordlist import default_words, is_known
 
 _WORD_RE = re.compile(r"[\u0900-\u0963\u0970-\u097f]+")
@@ -197,13 +197,11 @@ def undo_one_repeat(token: str) -> List[Candidate]:
     ]
 
 
-def undo_drawn_i(token: str) -> List[Candidate]:
-    """Move ``ि`` behind its consonant when nothing before it can carry it (``िलए``)."""
-    if not has_drawn_i(token):
-        return []
+def undo_drawn_signs(token: str) -> List[Candidate]:
+    """Put ``ि`` and ``र्`` in place when the PDF stored them where they are drawn."""
     return [
-        Candidate(text=form, confidence=0.6, reason="undo_drawn_i")
-        for form in sorted(drawn_i_forms(token))
+        Candidate(text=form, confidence=0.6, reason="undo_drawn_signs")
+        for form in sorted(drawn_forms(token))
     ]
 
 
@@ -216,7 +214,7 @@ DEFAULT_TOKEN_RULES: Tuple[TokenRule, ...] = (
     insert_imatra_for_doubled_consonant,
     drop_stray_imatra,
     undo_one_repeat,
-    undo_drawn_i,
+    undo_drawn_signs,
 )
 
 
