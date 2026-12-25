@@ -1,21 +1,26 @@
 """
 PDF text extraction with legacy Hindi font auto-conversion.
 
-Uses pypdf for extraction and applies legacy-font normalization on the
-extracted text.
+Legacy-font pages (KrutiDev, Chanakya) and Latin pages are read with pypdf. pypdf
+garbles Unicode Devanagari pages, so those are read with ``pdftotext`` or
+``pypdfium2`` instead (see :mod:`lipi.pdf_backends`).
 """
 
 import json
 import os
+from collections import Counter
 import logging
 from typing import Dict, Any, Optional, Tuple
 
 from pypdf import PdfReader
 
 from lipi.correction import HindiLexiconCorrector, build_contextual_lexicon
+from lipi.pdf_backends import has_unicode_devanagari, read_pages
 from lipi.preprocessor import HindiPreprocessor
 
 logger = logging.getLogger(__name__)
+
+_LEGACY_FONTS = ("krutidev", "chanakya", "walkman_chanakya")
 
 
 def _load_text_overrides(overrides_path: Optional[str]) -> Dict[str, Any]:
@@ -85,7 +90,12 @@ def _summarize_correction_stats(page_stats: Dict[int, Dict[str, Any]]) -> Dict[s
     total_corrected = 0
     total_considered = 0
     corrections = []
+    unresolved: Counter = Counter()
+    options: Dict[str, list] = {}
     for stats in page_stats.values():
+        for row in stats.get("unresolved", []):
+            unresolved[row["word"]] += row["count"]
+            options[row["word"]] = row["options"]
         total_corrected += stats.get("corrected_tokens", 0)
         total_considered += stats.get("tokens_considered", 0)
         for correction in stats.get("corrections", []):
@@ -97,6 +107,11 @@ def _summarize_correction_stats(page_stats: Dict[int, Dict[str, Any]]) -> Dict[s
         "corrected_tokens": total_corrected,
         "tokens_considered": total_considered,
         "corrections": corrections,
+        "unresolved_tokens": sum(unresolved.values()),
+        "unresolved": [
+            {"word": word, "count": count, "options": options[word]}
+            for word, count in unresolved.most_common()
+        ],
     }
 
 
@@ -109,6 +124,7 @@ def extract_unicode_text(
     lexicon_path: Optional[str] = None,
     bootstrap_lexicon: bool = False,
     overrides_path: Optional[str] = None,
+    unicode_backend: str = "auto",
 ) -> Dict[str, Any]:
     """
     Extract text from *pdf_path*, auto-correcting legacy Hindi font
@@ -120,13 +136,20 @@ def extract_unicode_text(
         font_type:   ``"auto"`` (default), ``"krutidev"``, ``"chanakya"``, or ``"none"``.
         post_process: Apply post-processing after conversion.
         second_stage: Optional extra correction layer (``"none"`` or ``"lexicon"``).
+            Use ``"lexicon"`` for Unicode PDFs: it repairs the letters that the PDF
+            returns twice, and lists what it left in ``correction_stats["unresolved"]``.
         lexicon_path: Optional external lexicon file used by the second stage.
         bootstrap_lexicon: Build a supplemental lexicon from repeated clean tokens in the document.
         overrides_path: Optional JSON file with global/page-specific literal replacements.
+        unicode_backend: Reader for Unicode Devanagari pages: ``"auto"`` (pdftotext,
+            else pypdfium2), ``"pdftotext"`` or ``"pypdfium2"``.
 
     Returns:
         Dict with keys: filename, total_pages, processed_pages,
-        has_encoding_issues, detected_font_type, pages, full_text.
+        has_encoding_issues, detected_font_type, pages, full_text, and backend: the
+        reader used for Unicode Devanagari pages (``"pypdf"`` when there are none).
+        When such pages exist and no backend is installed, ``error`` says what to
+        install and ``pages`` is empty.
     """
     result: Dict[str, Any] = {
         "filename": os.path.basename(pdf_path),
@@ -140,6 +163,7 @@ def extract_unicode_text(
         "pages": {},
         "full_text": "",
         "second_stage": second_stage,
+        "backend": "pypdf",
     }
 
     try:
@@ -155,16 +179,28 @@ def extract_unicode_text(
             start_0 = max(0, min(start_0, total - 1))
             end_0 = max(start_0 + 1, min(end_0, total))
 
+            raw_pages: Dict[int, str] = {}
+            for pg_idx in range(start_0, end_0):
+                try:
+                    raw_pages[pg_idx + 1] = reader.pages[pg_idx].extract_text() or ""
+                except Exception as exc:
+                    logger.warning("Page %d extract failed: %s", pg_idx + 1, exc)
+                    raw_pages[pg_idx + 1] = ""
+
+            unicode_pages = [n for n, text in raw_pages.items() if has_unicode_devanagari(text)]
+            if unicode_pages:
+                result["backend"], better = read_pages(
+                    pdf_path, start_0 + 1, end_0, unicode_backend
+                )
+                for page_num in unicode_pages:
+                    raw_pages[page_num] = better[page_num]
+
             # Sample text to detect encoding
             sample = ""
-            for pg_idx in range(min(start_0 + 3, end_0)):
-                try:
-                    t = reader.pages[pg_idx].extract_text() or ""
-                    sample += t
-                    if len(sample) >= 1000:
-                        break
-                except Exception:
-                    pass
+            for text in raw_pages.values():
+                sample += text
+                if len(sample) >= 1000:
+                    break
 
             has_issues, detected_font = HindiPreprocessor.detect_encoding(sample)
             result["has_encoding_issues"] = has_issues
@@ -185,30 +221,28 @@ def extract_unicode_text(
             if font_type == "auto":
                 font_type = result["detected_font_type"]
 
-            should_apply_second_stage = second_stage == "lexicon" and font_type not in (
-                "unknown",
-                "none",
+            # A repeated syllable (स्वावामी) is damage that artefact counts do not show,
+            # so Unicode pages get the second stage even when the font looks fine.
+            should_apply_second_stage = second_stage == "lexicon" and (
+                font_type not in ("unknown", "none")
+                or (font_type == "unknown" and bool(unicode_pages))
             )
             result["second_stage_applied"] = should_apply_second_stage
 
             pages_text: Dict[int, str] = {}
-            for pg_idx in range(start_0, end_0):
-                page_num = pg_idx + 1
-                try:
-                    raw = reader.pages[pg_idx].extract_text() or ""
-                except Exception as exc:
-                    logger.warning("Page %d extract failed: %s", page_num, exc)
-                    raw = ""
-
+            for page_num, raw in raw_pages.items():
                 if raw and font_type not in ("unknown", "none", "scrambled_devanagari"):
                     raw = HindiPreprocessor.convert(raw, font_type)
 
+                legacy = font_type in _LEGACY_FONTS
                 if raw and post_process and font_type != "none":
-                    raw = HindiPreprocessor.post_process(
-                        raw,
-                        repair_doubled_consonant_imatra=font_type
-                        in ("krutidev", "chanakya", "walkman_chanakya"),
-                    )
+                    if should_apply_second_stage and not legacy:
+                        # Leave the damage for the word list to judge.
+                        raw = HindiPreprocessor.clean_characters(raw)
+                    else:
+                        raw = HindiPreprocessor.post_process(
+                            raw, repair_doubled_consonant_imatra=legacy
+                        )
 
                 if raw and overrides:
                     raw, override_count = _apply_text_overrides(raw, page_num, overrides)
@@ -217,7 +251,14 @@ def extract_unicode_text(
                 pages_text[page_num] = raw
 
             if should_apply_second_stage:
-                corrector = HindiLexiconCorrector(lexicon_path=lexicon_path)
+                # Fuzzy matching is only for converted legacy text. In Unicode text a
+                # word changes only when exactly one repair gives a known word.
+                legacy = font_type in _LEGACY_FONTS
+                corrector = HindiLexiconCorrector(
+                    lexicon_path=lexicon_path,
+                    max_distance=2 if legacy else 0,
+                    repairs_only=not legacy,
+                )
                 contextual_words = set()
                 if bootstrap_lexicon:
                     contextual_words = build_contextual_lexicon(
@@ -240,6 +281,8 @@ def extract_unicode_text(
                     "corrected_tokens": 0,
                     "tokens_considered": 0,
                     "corrections": [],
+                    "unresolved_tokens": 0,
+                    "unresolved": [],
                 }
 
             result["pages"] = pages_text

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, Optional, Sequence
+from typing import Any, Dict, Optional, Sequence
 
 from lipi.correction import HindiLexiconCorrector, build_contextual_lexicon
 from lipi.preprocessor import HindiPreprocessor
@@ -26,17 +26,22 @@ def clean_extracted_text(
     Args:
         text: Raw extracted text.
         font_type: ``"auto"``, ``"krutidev"``, ``"chanakya"``, or ``"none"``.
-        correction_mode: ``"none"``, ``"safe"`` (exact normalized matches only),
-            or ``"aggressive"`` (bounded fuzzy lexicon correction).
+        correction_mode: ``"none"`` (fixed rules only), ``"safe"`` (a word changes only
+            when it is not a known word and exactly one repair gives a known word),
+            or ``"aggressive"`` (safe, then the ज/ि and stray-ि repairs and bounded
+            fuzzy matches for words that are still damaged). No mode changes a word
+            that is in the word list.
         lexicon_path: Optional file with extra Hindi lexicon words.
         contextual_texts: Optional related texts from the same corpus/book used to
             bootstrap repeated clean words into the lexicon.
         bootstrap_lexicon: When true, bootstrap a contextual lexicon from
             ``contextual_texts`` or from ``text`` itself if no context is supplied.
+            Words that look damaged are not added.
         min_token_length: Minimum token length considered by the lexicon stage.
 
     Returns:
-        Dict with diagnostics and the final ``cleaned_text``.
+        Dict with diagnostics and the final ``cleaned_text``. Damaged-looking words
+        that were left alone are in ``correction_stats["unresolved"]``.
     """
     if correction_mode not in {"none", "safe", "aggressive"}:
         raise ValueError("correction_mode must be one of: none, safe, aggressive")
@@ -61,14 +66,16 @@ def clean_extracted_text(
 
     if cleaned_text and effective_font_type != "none":
         # The CC -> Cि repair is correct ONLY for legacy-font extraction where
-        # a lost ि-matra surfaces as a doubled consonant. For clean / scrambled
-        # Devanagari it damages real Hindi (रुककर, महाकुंभ, समझ, हमला) — leave
-        # those tokens to the lexicon stage.
+        # a lost ि-matra surfaces as a doubled consonant.
         legacy_font_path = effective_font_type in ("krutidev", "chanakya", "walkman_chanakya")
-        cleaned_text = HindiPreprocessor.post_process(
-            cleaned_text,
-            repair_doubled_consonant_imatra=legacy_font_path,
-        )
+        if legacy_font_path or correction_mode == "none":
+            cleaned_text = HindiPreprocessor.post_process(
+                cleaned_text,
+                repair_doubled_consonant_imatra=legacy_font_path,
+            )
+        else:
+            # The fixed rules would cut लििखए to लिखए before the word list sees it.
+            cleaned_text = HindiPreprocessor.clean_characters(cleaned_text)
         stages_applied.append("post_process")
 
     correction_stats = {
@@ -76,6 +83,8 @@ def clean_extracted_text(
         "tokens_considered": 0,
         "corrected_tokens": 0,
         "corrections": [],
+        "unresolved_tokens": 0,
+        "unresolved": [],
         "lexicon_size": 0,
     }
     contextual_lexicon_size = 0
@@ -85,6 +94,7 @@ def clean_extracted_text(
         corrector = HindiLexiconCorrector(
             lexicon_path=lexicon_path,
             max_distance=max_distance,
+            repairs_only=correction_mode == "safe",
         )
 
         if contextual_texts is not None or bootstrap_lexicon:

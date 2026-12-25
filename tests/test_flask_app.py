@@ -1,6 +1,7 @@
 """Focused tests for the Flask extraction comparison response."""
 
 import io
+import shutil
 from pathlib import Path
 
 import pytest
@@ -42,6 +43,9 @@ def test_extract_pdf_text_exposes_raw_vs_corrected_for_legacy_pdf():
     assert "lipi-aparsoft" in payload["extraction_summary"]
 
 
+@pytest.mark.skipif(
+    not shutil.which("pdftotext"), reason="pypdfium2 reads this page without the damage"
+)
 def test_extract_pdf_text_explains_unchanged_output_for_nonlegacy_pdf():
     response = _post_extract("ihkr101.pdf")
     payload = response.get_json()
@@ -54,6 +58,21 @@ def test_extract_pdf_text_explains_unchanged_output_for_nonlegacy_pdf():
     assert payload["legacy_conversion_applied"] is False
     assert payload["scrambled_cleanup_applied"] is True
     assert "scrambled" in payload["extraction_summary"]
+    assert "pdftotext" in payload["extraction_summary"]
+
+
+def test_extract_pdf_text_says_when_no_unicode_reader_is_installed(monkeypatch):
+    from lipi import pdf_backends
+
+    def no_reader(*args):
+        raise pdf_backends.PdfBackendError("not installed")
+
+    monkeypatch.setattr(pdf_backends, "_read_pdftotext", no_reader)
+    monkeypatch.setattr(pdf_backends, "_read_pypdfium2", no_reader)
+    payload = _post_extract("ihkr101.pdf").get_json()
+
+    assert payload["success"] is False
+    assert "lipi-aparsoft[pdfium]" in payload["message"]
 
 
 def test_extract_pdf_text_suppresses_legacy_story_for_english_chunks(monkeypatch):

@@ -6,7 +6,7 @@
 [![PyPI](https://img.shields.io/pypi/v/lipi-aparsoft)](https://pypi.org/project/lipi-aparsoft/)
 [![Python](https://img.shields.io/badge/python-3.9%2B-blue)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-100%20passing-brightgreen)](https://github.com/aparsoft/lipi)
+[![Tests](https://img.shields.io/badge/tests-479%20passing-brightgreen)](https://github.com/aparsoft/lipi)
 
 ---
 
@@ -18,7 +18,7 @@
 
 2. **Extract and normalize Hindi PDF text** - detect KrutiDev / Chanakya encoded PDFs, handle `scrambled_devanagari` Unicode extraction artefacts, and produce cleaner Unicode Devanagari that is searchable, copy-pasteable, and usable in NLP pipelines.
 
-3. **Safer second-stage correction modes** - use `safe` exact normalized corrections for bulk cleanup, or `aggressive` bounded fuzzy correction when you are reviewing output more closely.
+3. **Repair words that the PDF returns damaged** - many modern Unicode PDFs give parts of a word twice (`स्वावामी` for `स्वामी`). Lipi checks every word against a list of 123,000 Hindi words: a word on the list is never changed, and any other word is changed only when exactly one repair gives a word on the list.
 
 4. **Clean already-extracted raw text** - if the PDF is gone and you only have noisy text in a database / JSON / CSV dump, reuse the same cleanup stack directly on that text.
 
@@ -47,8 +47,12 @@ This toolkit detects that situation and applies a character-level reverse-mappin
 | **Conversion is ~85-92% accurate** | KrutiDev glyph mapping is context-free. Some characters (e.g. `k`) can be the `ा` matra *or* part of a consonant cluster. Perfect accuracy requires a context-aware parser or an LLM correction pass. |
 | **PDF fonts are NOT re-encoded** | `split_pdf()` copies pages byte-for-byte. The output PDFs will still render correctly in viewers, but the underlying bytes remain in the legacy encoding. Use `extract_unicode_text()` when you need the text, not the file. |
 | **Chanakya support is partial** | The Chanakya mapping covers the most common characters. Documents using uncommon ligatures or regional variants may need manual review. |
-| **Safe mode is intentionally conservative** | `clean_extracted_text(..., correction_mode="safe")` prefers exact normalized matches and is designed to avoid rewriting one valid Hindi word into another. Some noisy tokens are intentionally left untouched until a stronger exact signal exists. |
-| **Aggressive correction is heuristic** | The bounded fuzzy pass can improve messy output, but it should be reviewed on important documents or high-value publishing flows. |
+| **A repair needs the right word in the list** | A name or rare word that is not in the list stays damaged and is reported in `correction_stats["unresolved"]`. Add your own words with `lexicon_path`. |
+| **A few repairs are wrong** | When the right word is missing from the list and another word is one repair away, that word is chosen (`नववाबों` becomes `नवाबों`; the page has `नव्वाबों`). `correction_stats["corrections"]` shows a sample of the changes. |
+| **Some damage is not repaired** | Files that put the `र्` of a word one letter late (`चचार्` for `चर्चा`), or that lose a letter (`क�िजए`), keep that damage. |
+| **`किवता` needs a whole page** | `ि` in front of its consonant is certain in `िलए`, but not in `किवता` for `कविता`. Such a word is changed only when most words with `ि` in the same text have this damage, so clean whole pages, not single words. |
+| **English inside legacy-font text is a guess** | KrutiDev stores Hindi as Latin letters, so `us` is both English and `ने`. Links and e-mail addresses are always kept. English words are kept when they are common or stand next to other English words, so a rare English word alone in a Hindi line can still be converted. |
+| **Aggressive correction is heuristic** | Its fuzzy pass works only on words that are still damaged, but check the output on important documents. |
 
 ---
 
@@ -57,6 +61,9 @@ This toolkit detects that situation and applies a character-level reverse-mappin
 ```bash
 # Core (PDF splitting + text extraction)
 pip install lipi-aparsoft
+
+# Unicode Hindi PDFs, when pdftotext (poppler-utils) is not on the machine
+pip install "lipi-aparsoft[pdfium]"
 
 # Optional: SymSpell-backed corrector for very large corpora
 pip install "lipi-aparsoft[symspell]"
@@ -81,6 +88,15 @@ git clone https://github.com/aparsoft/lipi.git
 cd lipi
 pip install -e ".[dev]"
 ```
+
+### Reading Unicode Hindi PDFs
+
+pypdf garbles PDFs whose text is already Unicode Devanagari (`सटललकू जी` for `टिल्लू जी`), so Lipi reads those pages with another program:
+
+1. `pdftotext`, if the machine has it: `sudo apt install poppler-utils` or `brew install poppler`. It is a separate GPL program that Lipi runs and does not ship.
+2. `pypdfium2` (Apache-2.0 / BSD-3-Clause), from the `pdfium` extra above.
+
+`pdftotext` gave better text in our tests. With neither installed, `extract_unicode_text()` returns an `error` that says what to install. Legacy-font and English PDFs need neither.
 
 > **Note:** The PyPI distribution name is `lipi-aparsoft`, but the Python import name remains `lipi`:
 > ```python
@@ -114,12 +130,13 @@ print(result["has_encoding_issues"])   # True
 print(result["detected_font_type"])    # "krutidev"
 print(result["full_text"][:500])       # Clean Devanagari Unicode
 
-# Optional second-stage lexicon correction for legacy or scrambled Hindi PDFs
+# Repair damaged words as well. Recommended for Unicode Hindi PDFs
 improved = extract_unicode_text(
         "old_hindi_textbook.pdf",
         second_stage="lexicon",
 )
-print(improved["correction_stats"])
+print(improved["backend"])                          # "pdftotext", "pypdfium2" or "pypdf"
+print(improved["correction_stats"]["unresolved"])   # damaged words that were left alone
 ```
 
 ### Clean already-extracted raw text (no PDF required)
@@ -127,17 +144,18 @@ print(improved["correction_stats"])
 ```python
 from lipi import clean_extracted_text
 
-raw_text = """भाषा संंगम\nशब््दोों की सूची"""
+raw_text = """स्वावामी जी ने ययाद दियया\nचिि ड़याँ और प्र श्न"""
 
 result = clean_extracted_text(
         raw_text,
         correction_mode="safe",  # recommended default for bulk corpora
 )
 
-print(result["detected_font_type"])      # "unknown" or "scrambled_devanagari"
-print(result["artifact_count_before"])   # e.g. 6
-print(result["artifact_count_after"])    # e.g. 2
 print(result["cleaned_text"])
+# स्वामी जी ने याद दिया
+# चिड़ियाँ और प्रश्न
+print(result["correction_stats"]["unresolved"])
+# damaged words left alone: [{"word": ..., "count": ..., "options": [...]}]
 ```
 
 ### Batch-clean a corpus you already extracted
@@ -168,9 +186,15 @@ This is the intended path when you already have text for lakhs of PDFs and want 
 
 ### Choose a correction mode
 
-- `none`: only conversion + Unicode cleanup. Best when you want zero lexicon intervention.
-- `safe`: exact normalized lexicon matches only. Recommended default for large-scale corpora.
-- `aggressive`: bounded fuzzy correction. Useful for review queues and experiments, but inspect the output.
+- `none`: conversion and fixed cleanup rules only.
+- `safe` (default): a word is changed only when it is not a known word and exactly one repair gives a known word. The repairs are: remove a repeated sign, consonant or syllable; move a doubled `ि` to the next consonant; move `ि` behind its consonant when the PDF put it in front (`िलए` for `लिए`); join a word that was split by a space. Everything else is left and reported.
+- `aggressive`: `safe`, then more repairs and fuzzy matches for words that are still damaged. Check the output.
+
+No mode changes a word that is in the word list. Add names and rare words with `lexicon_path="my_words.txt"` (any text file; every Hindi word in it counts).
+
+### The word list
+
+`src/lipi/data/hindi_freq.txt` has 123,099 words with their counts, made from [IndicCorp v2](https://huggingface.co/datasets/ai4bharat/IndicCorpV2) by AI4Bharat (CC0). [HINDI_FREQ_SOURCE.md](src/lipi/data/HINDI_FREQ_SOURCE.md) says how it was made.
 
 ### Run the regression harness over real samples
 
@@ -223,6 +247,9 @@ lipi extract hindi.pdf
 # Extract with optional second-stage lexicon correction
 lipi extract hindi.pdf --second-stage lexicon
 
+# Choose the reader for Unicode Hindi pages
+lipi extract hindi.pdf --unicode-backend pypdfium2
+
 # Extract with JSON output
 lipi extract hindi.pdf --json
 
@@ -248,7 +275,7 @@ For already-extracted text, use `clean_extracted_text()` from Python and run it 
 
 ## Scaling to large corpora (lakhs of pages)
 
-The original regex-based corrector is fast but hard to scale beyond moderate corpora because its rules apply destructively. Lipi 1.0.9 ships an opt-in pipeline designed for production use without breaking the existing `clean_extracted_text` API.
+The original regex-based corrector is fast but hard to scale beyond moderate corpora because its rules apply destructively. Lipi has an opt-in pipeline designed for production use without breaking the existing `clean_extracted_text` API.
 
 ### 1. Candidate-generator architecture (`lipi.candidates`)
 
@@ -341,7 +368,7 @@ Features:
 - Output file browser with download/delete
 
 Single-PDF extraction behavior:
-- Legacy or scrambled Hindi pages: show exact raw `pypdf` output first, then the cleaned `lipi-aparsoft` output.
+- Legacy or scrambled Hindi pages: show the exact raw output of the PDF reader first, then the cleaned `lipi-aparsoft` output.
 - English / Latin chunks: keep the direct `pypdf` extraction and suppress fake KrutiDev / Chanakya conversion framing.
 
 ---
@@ -353,14 +380,19 @@ lipi/
 ├── src/lipi/
 │   ├── __init__.py              # Public API: HindiPreprocessor, HindiLexiconCorrector, run_regression_harness
 │   ├── preprocessor.py          # Convert + detect + post-process
-│   ├── extractor.py             # PDF text extraction (pypdf) + optional lexicon stage
-│   ├── correction.py            # HindiLexiconCorrector (bounded Levenshtein, suspicious-token heuristics)
+│   ├── _latin.py                # Finds links, e-mail addresses and English in legacy-font text
+│   ├── extractor.py             # PDF text extraction + optional lexicon stage
+│   ├── pdf_backends.py          # pdftotext / pypdfium2 for Unicode Hindi pages
+│   ├── wordlist.py              # The bundled word list and what counts as a known word
+│   ├── repair.py                # Word-list-gated repair of damaged words
+│   ├── correction.py            # HindiLexiconCorrector (repairs, then optional fuzzy matching)
 │   ├── text_pipeline.py         # Clean already-extracted raw text (safe/aggressive modes)
 │   ├── regression.py            # Page-by-page quality harness with quality metrics
 │   ├── splitter.py              # PDF splitting + batch processing
 │   ├── cli.py                   # Command-line interface (extract, split, info, regress)
 │   ├── _quality.py              # Garbage text detection (character ratio analysis)
-│   ├── _lexicon.py              # Bundled Hindi word list (~300+ words)
+│   ├── _lexicon.py              # Textbook words added to the list by hand
+│   ├── data/hindi_freq.txt      # 123,099 Hindi words with counts (CC0)
 │   └── mappings/
 │       ├── __init__.py          # FONT_MAPPINGS merged dict
 │       ├── krutidev.py          # KrutiDev → Unicode base table
@@ -373,6 +405,10 @@ lipi/
 │   ├── test_mappings.py         # Mapping tables: loading, merging, value validation
 │   ├── test_preprocessor.py     # Detection, conversion, i-matra reorder, post-process repairs
 │   ├── test_extractor.py        # Quality gate, file-not-found, generic cleanup on non-legacy PDFs
+│   ├── test_damaged_words.py    # Damaged words from real PDFs, and real words that must stay
+│   ├── test_repair.py           # Repair rules and the word list
+│   ├── test_latin_text.py       # Links, e-mail addresses and English in legacy-font text
+│   ├── test_pdf_backends.py     # pdftotext, pypdfium2, and neither
 │   ├── test_correction.py       # Lexicon corrector: token correction, suspicious token detection
 │   ├── test_regression.py       # Quality metrics: quality_index, lexicon_hit_rate, artifact counts
 │   ├── test_splitter.py         # Parse ranges, config validation, split files, PDF info
@@ -411,10 +447,9 @@ post_process()         <- generic Unicode cleanup:
         v
 lexicon second stage   <- optional for legacy or scrambled Hindi PDF paths:
   (HindiLexiconCorrector)
-                           - split text into tokens
-                           - detect suspicious tokens (nonstandard nukta, duplicate marks)
-                           - find closest lexicon match via bounded Levenshtein
-                           - only replace if distance ≤ 2 and match is strong
+                           - leave every known word alone
+                           - repair a word when exactly one repair gives a known word
+                           - legacy fonts only: closest known word for tokens still damaged
         |
         v
 Unicode text: "के ारा थ कर रहा है"  <- ~85-92% accuracy (improves with lexicon stage)
@@ -431,10 +466,10 @@ raw extracted text
 detect_encoding() / detect_scrambled_devanagari()
         |
         v
-post_process()       <- remove duplicate marks, repair spacing, strip control chars
+clean characters     <- strip control and zero-width characters (mode none: fixed rules)
         |
         v
-lexicon stage        <- optional: safe or aggressive
+lexicon stage        <- safe (default) or aggressive; every change is checked against the list
         |
         v
 cleaned Hindi text + diagnostics (artifacts removed, correction stats)
@@ -465,6 +500,7 @@ pytest
 ## Acknowledgements
 
 - Built on [`pypdf`](https://github.com/py-pdf/pypdf) for PDF manipulation
+- Hindi word list from [IndicCorp v2](https://huggingface.co/datasets/ai4bharat/IndicCorpV2) by AI4Bharat (CC0)
 - KrutiDev mapping tables cross-referenced against community resources at [rajbhasha.net](https://rajbhasha.net)
 - Inspired by countless developers who hit the "Hindi PDF gibberish" problem on GitHub Issues and Stack Overflow
 

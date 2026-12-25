@@ -16,6 +16,7 @@ import sys
 import logging
 
 from lipi import __version__
+from lipi.pdf_backends import BACKENDS
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +78,7 @@ def _cmd_extract(args) -> None:
         lexicon_path=args.lexicon_file,
         bootstrap_lexicon=args.bootstrap_lexicon,
         overrides_path=args.overrides_file,
+        unicode_backend=args.unicode_backend,
     )
 
     if "error" in result:
@@ -214,6 +216,12 @@ def main() -> None:
     p_extract.add_argument(
         "--overrides-file",
         help="Optional JSON file with source/page-specific text replacements",
+    )
+    p_extract.add_argument(
+        "--unicode-backend",
+        default="auto",
+        choices=list(BACKENDS),
+        help="Reader for Unicode Hindi pages (default: pdftotext, else pypdfium2)",
     )
     p_extract.add_argument("--json", action="store_true", help="Output as JSON")
     p_extract.set_defaults(func=_cmd_extract)

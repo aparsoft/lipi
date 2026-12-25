@@ -34,10 +34,12 @@ from dataclasses import dataclass, field
 from importlib import resources
 from typing import Dict, Iterable, List, Optional, Tuple
 
+from lipi.wordlist import FREQ_DICTIONARY, default_words, is_known
+
 logger = logging.getLogger(__name__)
 
 _WORD_RE = re.compile(r"[\u0900-\u0963\u0970-\u097f]+")
-DEFAULT_FREQ_DICTIONARY = "data/hindi_freq_small.txt"
+DEFAULT_FREQ_DICTIONARY = FREQ_DICTIONARY
 
 
 class SymSpellNotInstalled(ImportError):
@@ -138,7 +140,7 @@ class SymSpellHindiCorrector:
         max_dictionary_edit_distance: int = 2,
         min_token_length: int = 3,
     ) -> "SymSpellHindiCorrector":
-        """Build a corrector from the bundled small frequency dictionary."""
+        """Build a corrector from the bundled frequency dictionary."""
         corrector = cls(
             max_dictionary_edit_distance=max_dictionary_edit_distance,
             min_token_length=min_token_length,
@@ -182,7 +184,7 @@ class SymSpellHindiCorrector:
                 return token
             # Already-known words are returned by lookup with distance=0;
             # only count "considered" when token is NOT exactly in dictionary.
-            if token in self._symspell.words:
+            if token in self._symspell.words or is_known(token, default_words()):
                 return token
             stats.tokens_considered += 1
             suggestion = self.suggest(token)

@@ -24,6 +24,9 @@ Public API:
 * ``correct_text`` — apply rules + scorer to every Devanagari token in a
   string. Returns ``(corrected_text, stats)``.
 
+``correct_text`` never changes a word that is in the word list, and changes another
+word only into one that is. Without a word list in the context it uses the bundled one.
+
 Designed to be **opt-in**. The existing ``post_process`` API and behaviour are
 unchanged; this module is wired in only via the new SymSpell pipeline and the
 ``lipi correct-corpus`` CLI command.
@@ -34,6 +37,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+
+from lipi.repair import drawn_i_forms, find_repairs, has_drawn_i, single_repairs
+from lipi.wordlist import default_words, is_known
 
 _WORD_RE = re.compile(r"[\u0900-\u0963\u0970-\u097f]+")
 # Devanagari consonants: 0915-0939 (क-ह) + 0958-095F (precomposed nukta forms क़-य़)
@@ -183,6 +189,24 @@ def drop_stray_imatra(token: str) -> List[Candidate]:
     return candidates
 
 
+def undo_one_repeat(token: str) -> List[Candidate]:
+    """One repair of :mod:`lipi.repair`: a repeated syllable, or a misplaced double ``ि``."""
+    return [
+        Candidate(text=form, confidence=0.6, reason="undo_repeat")
+        for form in sorted(single_repairs(token))
+    ]
+
+
+def undo_drawn_i(token: str) -> List[Candidate]:
+    """Move ``ि`` behind its consonant when nothing before it can carry it (``िलए``)."""
+    if not has_drawn_i(token):
+        return []
+    return [
+        Candidate(text=form, confidence=0.6, reason="undo_drawn_i")
+        for form in sorted(drawn_i_forms(token))
+    ]
+
+
 DEFAULT_TOKEN_RULES: Tuple[TokenRule, ...] = (
     keep_original,
     collapse_duplicate_halant,
@@ -191,6 +215,8 @@ DEFAULT_TOKEN_RULES: Tuple[TokenRule, ...] = (
     collapse_repeated_base_consonant,
     insert_imatra_for_doubled_consonant,
     drop_stray_imatra,
+    undo_one_repeat,
+    undo_drawn_i,
 )
 
 
@@ -314,19 +340,36 @@ def correct_text(
     context: Optional[ScoringContext] = None,
     max_recorded_corrections: int = 50,
 ) -> Tuple[str, CorrectionStats]:
-    """Run candidate-based correction over every Devanagari token in *text*."""
+    """Run candidate-based correction over every Devanagari token in *text*.
+
+    A word changes only when it is not known and a candidate is. With several known
+    candidates it changes only if *context* brings a frequency table or a language
+    model to choose with. Known words are the bundled list plus ``context.lexicon``.
+    """
     if not text:
         return text, CorrectionStats()
 
     stats = CorrectionStats()
+    own_words = context.lexicon if context and context.lexicon else frozenset()
+    can_choose = bool(context and (context.frequency or context.lm_score))
+
+    words = default_words() | own_words if own_words else default_words()
+
+    def known(word: str) -> bool:
+        return is_known(word, words)
 
     def replace(match: re.Match) -> str:
         token = match.group(0)
         stats.tokens_seen += 1
-        candidates = generate_token_candidates(token, rules)
-        winner = select_best(candidates, context)
-        if winner.text == token:
+        if known(token):
             return token
+        candidates = [c for c in generate_token_candidates(token, rules) if known(c.text)]
+        if len(candidates) > 1 and not can_choose:
+            repairs = find_repairs(token, words)
+            candidates = [c for c in candidates if repairs == (c.text,)]
+        if not candidates:
+            return token
+        winner = select_best(candidates, context)
         stats.tokens_changed += 1
         stats.rule_counts[winner.reason] = stats.rule_counts.get(winner.reason, 0) + 1
         if len(stats.corrections) < max_recorded_corrections:

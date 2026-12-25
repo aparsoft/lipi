@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.1.0] - 2026-12-25
+
+### Added
+- Word-list-gated repair (`lipi.repair`): a word is changed only when it is not a known word and exactly one repair gives a known word. It removes repeated signs, consonants and syllables, moves a doubled `ि`, moves `ि` behind its consonant where the PDF stores it in front (`िलए` for `लिए`), and joins split words.
+- A list of 123,099 Hindi words made from IndicCorp v2 (CC0) in place of the 610-word list. Source and method: `src/lipi/data/HINDI_FREQ_SOURCE.md`.
+- `correction_stats["unresolved"]` and `["unresolved_tokens"]`: damaged-looking words that were left alone, with the answers that tied.
+- `extract_unicode_text(unicode_backend=...)`, `lipi extract --unicode-backend`, `result["backend"]` and the `pdfium` extra.
+- `tools/build_frequency_lexicon.py` reads https URLs (`--max-bytes`) and drops typos and word pieces (`--clean`).
+
+### Changed
+- Unicode Devanagari pages are read with `pdftotext` or `pypdfium2`, never with pypdf. **With neither installed, extraction returns an `error`** in place of garbled text: install poppler-utils or `lipi-aparsoft[pdfium]`. Legacy-font and English PDFs still need only pypdf.
+- `safe` mode makes only the repairs above. The ज/ि swap and stray-`ि` repairs moved to `aggressive`.
+- `extract_unicode_text(second_stage="lexicon")` also runs on Unicode PDFs that show no sign damage, and makes no fuzzy changes on Unicode PDFs.
+- `lipi.candidates.correct_text` changes a word only to a known word.
+
+### Fixed
+- `post_process` no longer drops the `ि` of `िलए`; it gives `लिए`.
+- No mode changes a known word (`प्र` became `पर`).
+- The KrutiDev and Chanakya converters leave URLs, e-mail addresses and English text alone.
+- A lexicon built from the document no longer learns, and so protects, damaged words.
+
+### Removed
+- `src/lipi/data/hindi_freq_small.txt`.
+
 ## [1.0.9] - 2026-05-05
 
 ### Added

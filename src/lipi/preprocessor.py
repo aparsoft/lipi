@@ -17,7 +17,10 @@ import re
 import logging
 from typing import Dict, List, Tuple
 
+from lipi._latin import protected_spans
 from lipi.mappings import FONT_MAPPINGS
+from lipi.repair import find_repairs, has_drawn_i
+from lipi.wordlist import default_frequencies, default_words, is_known
 
 logger = logging.getLogger(__name__)
 
@@ -35,15 +38,18 @@ _IMATRA_REORDER_RE = re.compile(
 )
 _DEVA_TOKEN_CHARS = "\u0900-\u0963\u0970-\u097f"
 _DEVA_MARKS = "\u093c\u0901\u0902\u0903\u093e\u093f\u0940\u0941\u0942\u0943\u0947\u0948\u0949\u094b\u094c\u094d"
-# Only attach a stranded matra back to a CONSONANT (not to another matra) — prevents
-# joining two separate words when both happen to end/start with a matra-like glyph.
+# A sign that stands alone after a space belongs to the consonant before the space
+# ('क े' is 'के'). Attached only to a consonant, never to another sign.
 _MARK_SPACING_RE = re.compile(f"([{_CONS_RANGE}\u0958-\u095f])\\s+([{_DEVA_MARKS}])")
-# A consonant followed by trailing whitespace, then a matra, then more whitespace:
-#   'क े ' → 'के ' (collapses 'k a e' style detached extraction).
-_MARK_TRAILING_SPACING_RE = re.compile(
-    f"([{_CONS_RANGE}\u0958-\u095f])\\s+([{_DEVA_MARKS}])\\s+"
+_DETACHED_MARK_RE = re.compile(
+    f"([{_DEVA_TOKEN_CHARS}]*[{_CONS_RANGE}\u0958-\u095f])\\s+([{_DEVA_MARKS}][{_DEVA_TOKEN_CHARS}]*)"
 )
 _HALANT_SPACING_RE = re.compile(r"(्)\s+([\u0900-\u097f])")
+_DETACHED_AFTER_HALANT_RE = re.compile(f"([{_DEVA_TOKEN_CHARS}]*्)\\s+(?=[{_DEVA_TOKEN_CHARS}])")
+_COMMON_WORD_COUNT = 300
+_TOKEN_RE = re.compile(f"[{_DEVA_TOKEN_CHARS}]+")
+# Two code points that look the same as one letter: अ + ा is आ.
+_SPLIT_VOWELS = (("अा", "आ"), ("अो", "ओ"), ("अौ", "औ"), ("अॉ", "ऑ"))
 _DUPLICATE_HALANT_RE = re.compile(r"्{2,}")
 _HALANT_DUPLICATE_CONSONANT_RE = re.compile(
     rf"्([{_CONS_RANGE}\u0958-\u095f])\1"
@@ -65,6 +71,24 @@ _LEADING_MATRA_RE = re.compile(rf"(^|\s)([{_DEVA_MARKS}])(?=[{_CONS_RANGE}])")
 # Doubled e-matra immediately before anusvara (e.g. 'मेें' → 'में').
 _DOUBLE_E_BEFORE_ANUSVARA_RE = re.compile("\u0947\u0947(?=\u0902)")
 _DUPLICATE_MARK_CLUSTER_RE = re.compile(r"([ािीुूृेैोौ][ँं])\1+")
+
+_WORD_CORRECTIONS = (
+    # -- Remove doubled matras --
+    ("ाा", "ा"),
+    ("िि", "ि"),
+    ("ीी", "ी"),
+    ("ुु", "ु"),
+    ("ूू", "ू"),
+    ("ेे", "े"),
+    ("ैै", "ै"),
+    ("ोो", "ो"),
+    ("ौौ", "ौ"),
+    ("ंं", "ं"),
+    # -- Walkman-Chanakya905 artifacts --
+    ("इएं", "एं"),
+    ("आइएं", "आएं"),
+    ("\u094d\u093e", "\u093e"),  # ् + ा → ा
+)
 
 _NUKTA_I_REPLACEMENTS = {
     "ड": "ड़",
@@ -153,6 +177,10 @@ class HindiPreprocessor:
         """
         Convert legacy-font-encoded *text* to Unicode Devanagari.
 
+        URLs, e-mail addresses and English words are left alone. Legacy fonts
+        store Hindi as Latin letters, so a few short strings are both (``us`` is
+        ``ने`` in KrutiDev); those count as English only between English words.
+
         Args:
             text:      Raw text (typically from pypdf extraction).
             font_type: ``"krutidev"``, ``"chanakya"``, or ``"auto"``.
@@ -165,6 +193,23 @@ class HindiPreprocessor:
             _, detected = HindiPreprocessor.detect_encoding(text)
             font_type = detected if detected != "unknown" else "krutidev"
 
+        def is_hindi(token: str) -> bool:
+            # "the" is also जीम in KrutiDev, so a rare reading does not count.
+            word = HindiPreprocessor._convert_run(token, font_type)
+            return default_frequencies().get(word, 0) >= _COMMON_WORD_COUNT
+
+        parts: list[str] = []
+        position = 0
+        for start, end in protected_spans(text, is_hindi):
+            parts.append(HindiPreprocessor._convert_run(text[position:start], font_type))
+            parts.append(text[start:end])
+            position = end
+        parts.append(HindiPreprocessor._convert_run(text[position:], font_type))
+        return "".join(parts)
+
+    @staticmethod
+    def _convert_run(text: str, font_type: str) -> str:
+        """Convert *text*, all of which is legacy-font text."""
         # Select mapping table
         mapping = FONT_MAPPINGS.get(font_type, FONT_MAPPINGS["krutidev"])
         keys = HindiPreprocessor._get_sorted_keys(font_type)
@@ -210,72 +255,90 @@ class HindiPreprocessor:
     # ------------------------------------------------------------------ #
 
     @staticmethod
+    def clean_characters(text: str) -> str:
+        """Drop control characters and stray joiners; use one code point for आ, ओ, औ, ऑ.
+
+        This changes how text is encoded, never which word it is.
+        """
+        text = _CTRL_SUB_RE.sub("", text)
+        text = _STRAY_ZWJ_RE.sub("", text)
+        for pair, letter in _SPLIT_VOWELS:
+            text = text.replace(pair, letter)
+        return text
+
+    @staticmethod
     def post_process(text: str, repair_doubled_consonant_imatra: bool = True) -> str:
         """
-        Clean up common artefacts after KrutiDev → Unicode conversion.
+        Clean up common artefacts with fixed rules.
 
-        Fixes doubled matras and known mis-spellings.
+        A word in the bundled word list is never changed. For Unicode text prefer
+        ``clean_extracted_text``: it changes a word only when the word list
+        confirms the result.
 
         Args:
             text: Devanagari text to clean.
             repair_doubled_consonant_imatra: When True (default), the
                 ``CC[CONS|anusvara] -> Cि[...]`` repair runs. This is correct
                 for legacy-font extraction (KrutiDev/Chanakya/Walkman) where a
-                lost ि-matra surfaces as a doubled consonant. For
-                already-Devanagari (``scrambled_devanagari``) PDFs this rule
-                damages real Hindi words like ``रुककर``, ``महाकुंभ``, ``समझ``,
-                ``हमला`` — pass False in that pipeline and let the lexicon
-                stage make the disambiguation.
+                lost ि-matra surfaces as a doubled consonant. Pass False for
+                text that was already Devanagari.
         """
         if not text:
             return text
 
-        # PDFs often insert spaces before dependent vowel signs or after halant.
-        # Strip control chars and stray ZWJ first so downstream regexes match cleanly.
-        text = _CTRL_SUB_RE.sub("", text)
-        text = _STRAY_ZWJ_RE.sub("", text)
+        words = default_words()
+
+        def attach(match: re.Match) -> str:
+            left, right = match.groups()
+            if is_known(left, words) and not is_known(left + right, words):
+                return match.group(0)
+            return left + right
+
+        def attach_after_halant(match: re.Match) -> str:
+            # अर्थात् and पश्चात् end in a halant; प्रस् in 'प्रस् तुत' is a piece.
+            return match.group(0) if is_known(match.group(1), words) else match.group(1)
+
+        def put_i_in_place(match: re.Match) -> str:
+            # Before the rules below, which would drop the ि of िलए.
+            word = match.group(0)
+            found = find_repairs(word, words) if has_drawn_i(word) else ()
+            return found[0] if len(found) == 1 else word
+
+        text = HindiPreprocessor.clean_characters(text)
+        text = text.replace("एक़", "एक")
+        text = _TOKEN_RE.sub(put_i_in_place, text)
         text = _DUPLICATE_HALANT_RE.sub("्", text)
-        text = _HALANT_DUPLICATE_CONSONANT_RE.sub(r"्\1", text)
-        text = _DOUBLE_E_BEFORE_ANUSVARA_RE.sub("\u0947", text)
-        # 'C े ' → 'Cे ' (collapse trailing space too) before the simple variant.
-        text = _MARK_TRAILING_SPACING_RE.sub(r"\1\2 ", text)
-        text = _MARK_SPACING_RE.sub(r"\1\2", text)
-        text = _HALANT_SPACING_RE.sub(r"\1\2", text)
+        text = _DETACHED_AFTER_HALANT_RE.sub(attach_after_halant, text)
+        text = _DETACHED_MARK_RE.sub(attach, text)
         text = _LEADING_MATRA_RE.sub(r"\1", text)
+
+        def clean_word(match: re.Match) -> str:
+            word = match.group(0)
+            if is_known(word, words):
+                return word
+            return HindiPreprocessor._apply_word_rules(word, repair_doubled_consonant_imatra)
+
+        return _TOKEN_RE.sub(clean_word, text)
+
+    @staticmethod
+    def _apply_word_rules(word: str, repair_doubled_consonant_imatra: bool) -> str:
+        """The fixed rules, for one word that is not in the word list."""
+        if "िि" in word:
+            # The second ि often belongs to the next consonant (लििखए is लिखिए).
+            repairs = find_repairs(word, default_words())
+            if len(repairs) == 1:
+                return repairs[0]
+        word = _HALANT_DUPLICATE_CONSONANT_RE.sub(r"्\1", word)
+        word = _DOUBLE_E_BEFORE_ANUSVARA_RE.sub("\u0947", word)
         if repair_doubled_consonant_imatra:
-            text = _DUPLICATE_CONSONANT_I_RE.sub(r"\1ि", text)
-        text = _SHCHA_IMATRA_RE.sub("श्चि", text)
-        text = _NUKTA_BASE_RE.sub(_fix_decomposed_nukta_i, text)
-        text = _DUPLICATE_AUXILIARY_RE.sub(r"\1", text)
-
-        corrections = [
-            # -- Remove doubled matras --
-            ("ाा", "ा"),
-            ("िि", "ि"),
-            ("ीी", "ी"),
-            ("ुु", "ु"),
-            ("ूू", "ू"),
-            ("ेे", "े"),
-            ("ैै", "ै"),
-            ("ोो", "ो"),
-            ("ौौ", "ौ"),
-            ("ंं", "ं"),
-            # -- Walkman-Chanakya905 artifacts --
-            ("इएं", "एं"),
-            ("आइएं", "आएं"),
-            ("\u094d\u093e", "\u093e"),  # ् + ा → ा
-            # -- Common word-level corrections --
-            ("अौर", "और"),
-            ("अार", "आर"),
-            ("एक़", "एक"),
-        ]
-
-        for pattern, replacement in corrections:
-            text = re.sub(pattern, replacement, text)
-
+            word = _DUPLICATE_CONSONANT_I_RE.sub(r"\1ि", word)
+        word = _SHCHA_IMATRA_RE.sub("श्चि", word)
+        word = _NUKTA_BASE_RE.sub(_fix_decomposed_nukta_i, word)
+        word = _DUPLICATE_AUXILIARY_RE.sub(r"\1", word)
+        for pattern, replacement in _WORD_CORRECTIONS:
+            word = word.replace(pattern, replacement)
         # Collapse repeated matra+nasal clusters such as 'ांां' -> 'ां'.
-        text = _DUPLICATE_MARK_CLUSTER_RE.sub(r"\1", text)
-        return text
+        return _DUPLICATE_MARK_CLUSTER_RE.sub(r"\1", word)
 
     # ------------------------------------------------------------------ #
     #  Convenience aliases                                                #

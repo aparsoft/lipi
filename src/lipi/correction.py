@@ -1,12 +1,16 @@
-"""Optional lexicon-based second-stage correction for extracted Hindi text."""
+"""Lexicon-based second-stage correction for extracted Hindi text.
+
+A word that is already in the lexicon is never changed, in any mode.
+"""
 
 from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from typing import Dict, Iterable, List, Optional, Set
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
-from lipi._lexicon import DEFAULT_HINDI_LEXICON
+from lipi.repair import find_repairs, is_malformed, looks_damaged, repair_text
+from lipi.wordlist import default_words, is_known, normalize_word
 
 _WORD_RE = re.compile(r"[\u0900-\u0963\u0970-\u097f]+")
 _DUPLICATE_MARKS_RE = re.compile(r"([ँंः़ािीुूृेैोौ्])\1+")
@@ -90,13 +94,13 @@ def _levenshtein_distance(source: str, target: str, max_distance: int) -> Option
 
 def load_lexicon_words(lexicon_path: Optional[str] = None) -> Set[str]:
     """Load bundled lexicon plus optional user-supplied words."""
-    words = set(DEFAULT_HINDI_LEXICON)
+    words = set(default_words())
     if not lexicon_path:
         return words
 
     with open(lexicon_path, "r", encoding="utf-8") as handle:
         for token in _WORD_RE.findall(handle.read()):
-            words.add(token)
+            words.add(normalize_word(token))
     return words
 
 
@@ -106,7 +110,11 @@ def build_contextual_lexicon(
     min_frequency: int = 2,
     min_token_length: int = 4,
 ) -> Set[str]:
-    """Build a supplemental lexicon from clean repeated tokens in the document set."""
+    """Build a supplemental lexicon from clean repeated tokens in the document set.
+
+    A word that looks damaged is never added: in a damaged chapter the same damaged
+    form occurs many times, and adding it would protect it.
+    """
     counter: Counter[str] = Counter()
     base_words = base_lexicon or set()
 
@@ -118,7 +126,7 @@ def build_contextual_lexicon(
                 continue
             if _SPURIOUS_NUKTA_RE.search(token):
                 continue
-            if _DUPLICATE_MARKS_RE.search(token):
+            if looks_damaged(token):
                 continue
             counter[token] += 1
 
@@ -133,30 +141,45 @@ class HindiLexiconCorrector:
         lexicon_words: Optional[Iterable[str]] = None,
         lexicon_path: Optional[str] = None,
         max_distance: int = 2,
+        repairs_only: bool = False,
     ) -> None:
+        """
+        Args:
+            lexicon_words: Use only these words. Default: the bundled word list.
+            lexicon_path: Extra words, added to the bundled word list.
+            max_distance: Edit distance for fuzzy matches; 0 turns them off.
+            repairs_only: Only the repairs of :mod:`lipi.repair` (the "safe" mode).
+        """
         self.max_distance = max_distance
+        self.repairs_only = repairs_only
         self.lexicon: Set[str] = set(lexicon_words or load_lexicon_words(lexicon_path))
         self._normalized_index: Dict[str, Set[str]] = defaultdict(set)
         self._normalized_cache: Dict[str, str] = {}
-        self._words_by_length: Dict[int, Set[str]] = defaultdict(set)
-        self._rebuild_index()
+        self._words_by_shape: Dict[Tuple[int, str], Set[str]] = defaultdict(set)
+        self._index_ready = False
 
-    def _rebuild_index(self) -> None:
+    def _build_index(self) -> None:
+        """Index the lexicon for normalized and fuzzy lookups. Built on first use."""
+        if self._index_ready:
+            return
         self._normalized_index.clear()
         self._normalized_cache.clear()
-        self._words_by_length.clear()
+        self._words_by_shape.clear()
         for word in self.lexicon:
             normalized = _normalize_lookup_token(word)
+            if not normalized:
+                continue
             self._normalized_index[normalized].add(word)
             self._normalized_cache[word] = normalized
-            self._words_by_length[len(normalized)].add(word)
+            self._words_by_shape[len(normalized), normalized[0]].add(word)
+        self._index_ready = True
 
     def add_words(self, words: Iterable[str]) -> None:
         new_words = set(words)
         if not new_words:
             return
         self.lexicon.update(new_words)
-        self._rebuild_index()
+        self._index_ready = False
 
     def _repair_direct_j_imatra_swap(self, token: str) -> Optional[str]:
         """Repair a common scrambled-Devanagari ज/ि swap when the candidate is exact."""
@@ -208,38 +231,39 @@ class HindiLexiconCorrector:
         return None
 
     def _suggest_exact(self, token: str) -> Optional[str]:
-        if token in self.lexicon:
+        """The one lexicon word that a repair of *token* gives, or None."""
+        if is_known(token, self.lexicon):
             return token
 
-        direct_swap_candidate = self._repair_direct_j_imatra_swap(token)
-        if direct_swap_candidate:
-            return direct_swap_candidate
-
-        direct_imatra_candidate = self._repair_stray_imatra_insertion(token)
-        if direct_imatra_candidate:
-            return direct_imatra_candidate
-
-        direct_structural_candidate = self._repair_structural_duplication(token)
-        if direct_structural_candidate:
-            return direct_structural_candidate
-
-        normalized = _normalize_lookup_token(token)
-        if not normalized:
+        repairs = find_repairs(token, self.lexicon)
+        if repairs:
+            return repairs[0] if len(repairs) == 1 else None
+        if self.repairs_only:
             return None
 
-        direct_matches = self._normalized_index.get(normalized)
-        if direct_matches and len(direct_matches) == 1:
-            return next(iter(direct_matches))
-        return None
+        candidates = {
+            self._repair_direct_j_imatra_swap(token),
+            self._repair_stray_imatra_insertion(token),
+            self._repair_structural_duplication(token),
+        } - {None}
+        # Dropping every halant and nukta turns प्र into पर, so this lookup is only
+        # for spellings that no Hindi word has.
+        if not candidates and is_malformed(token):
+            self._build_index()
+            candidates = self._normalized_index.get(_normalize_lookup_token(token), set())
+        return next(iter(candidates)) if len(candidates) == 1 else None
 
     def _suggest(self, token: str) -> Optional[str]:
         exact_candidate = self._suggest_exact(token)
-        if exact_candidate:
+        if exact_candidate or self.max_distance <= 0:
             return exact_candidate
+        if find_repairs(token, self.lexicon):
+            return None  # several repairs fit: a fuzzy match would be a guess
 
         normalized = _normalize_lookup_token(token)
         if (
-            _LEADING_IMATRA_TOKEN_RE.search(token)
+            not normalized
+            or _LEADING_IMATRA_TOKEN_RE.search(token)
             or _J_IMATRA_SWAP_RE.search(token)
             or _BROKEN_EMATRA_TOKEN_RE.search(token)
             or _DUPLICATE_HALANT_RE.search(token)
@@ -249,6 +273,7 @@ class HindiLexiconCorrector:
         ):
             return None
 
+        self._build_index()
         allowed_distance = _allowed_distance(len(normalized), self.max_distance)
         best_candidate: Optional[str] = None
         best_score: Optional[tuple[int, int, int]] = None
@@ -258,11 +283,8 @@ class HindiLexiconCorrector:
             max(1, len(normalized) - allowed_distance),
             len(normalized) + allowed_distance + 1,
         ):
-            for candidate in self._words_by_length.get(candidate_length, set()):
+            for candidate in self._words_by_shape.get((candidate_length, normalized[0]), ()):
                 candidate_normalized = self._normalized_cache[candidate]
-                if normalized[0] != candidate_normalized[0]:
-                    continue
-
                 distance = _levenshtein_distance(normalized, candidate_normalized, allowed_distance)
                 if distance is None:
                     continue
@@ -296,7 +318,7 @@ class HindiLexiconCorrector:
         return best_candidate
 
     def _should_consider(self, token: str, min_token_length: int) -> bool:
-        if len(token) < min_token_length or token in self.lexicon:
+        if len(token) < min_token_length or is_known(token, self.lexicon):
             return False
         return bool(
             _LEADING_IMATRA_TOKEN_RE.search(token)
@@ -315,52 +337,50 @@ class HindiLexiconCorrector:
         text: str,
         min_token_length: int = 4,
     ) -> Dict[str, object]:
-        """Correct suspicious tokens with lexicon-guided replacements."""
-        if not text:
-            return {
-                "text": text,
-                "stats": {
-                    "tokens_seen": 0,
-                    "tokens_considered": 0,
-                    "corrected_tokens": 0,
-                    "corrections": [],
-                    "lexicon_size": len(self.lexicon),
-                },
-            }
+        """Correct damaged tokens with lexicon-guided replacements.
 
+        ``stats["unresolved"]`` lists damaged-looking words that were left alone
+        because no repair, or more than one, gave a known word.
+        """
         corrections: List[Dict[str, str]] = []
-        stats = {
+        stats: Dict[str, object] = {
             "tokens_seen": 0,
             "tokens_considered": 0,
             "corrected_tokens": 0,
             "corrections": corrections,
+            "unresolved_tokens": 0,
+            "unresolved": [],
             "lexicon_size": len(self.lexicon),
         }
+        if not text:
+            return {"text": text, "stats": stats}
 
-        def replace_token(match: re.Match) -> str:
-            token = match.group(0)
-            stats["tokens_seen"] += 1
+        text, report = repair_text(text, self.lexicon)
+        changed = Counter(report.repaired)
 
-            exact_candidate = self._suggest_exact(token)
-            if exact_candidate and exact_candidate != token:
-                stats["tokens_considered"] += 1
-                stats["corrected_tokens"] += 1
-                if len(corrections) < 20:
-                    corrections.append({"from": token, "to": exact_candidate})
-                return exact_candidate
+        if not self.repairs_only:
+            answers: Dict[str, Optional[str]] = {}
 
-            if not self._should_consider(token, min_token_length):
-                return token
+            def replace_token(match: re.Match) -> str:
+                token = match.group(0)
+                if token not in answers:
+                    answer = self._suggest_exact(token)
+                    if answer is None and self._should_consider(token, min_token_length):
+                        answer = self._suggest(token)
+                    answers[token] = answer
+                answer = answers[token]
+                if not answer or answer == token:
+                    return token
+                changed[(token, answer)] += 1
+                report.unresolved.pop(token, None)
+                return answer
 
-            stats["tokens_considered"] += 1
-            candidate = self._suggest(token)
-            if not candidate or candidate == token:
-                return token
+            text = _WORD_RE.sub(replace_token, text)
 
-            stats["corrected_tokens"] += 1
-            if len(corrections) < 20:
-                corrections.append({"from": token, "to": candidate})
-            return candidate
-
-        corrected_text = _WORD_RE.sub(replace_token, text)
-        return {"text": corrected_text, "stats": stats}
+        corrections.extend({"from": old, "to": new} for old, new in list(changed)[:20])
+        stats["tokens_seen"] = report.tokens_seen
+        stats["corrected_tokens"] = sum(changed.values())
+        stats["unresolved_tokens"] = sum(report.unresolved.values())
+        stats["tokens_considered"] = stats["corrected_tokens"] + stats["unresolved_tokens"]
+        stats["unresolved"] = report.unresolved_rows()
+        return {"text": text, "stats": stats}

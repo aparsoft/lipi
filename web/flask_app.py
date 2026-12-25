@@ -139,6 +139,7 @@ def _summarize_extraction_result(
     detected_font_type: str,
     correct_encoding: bool,
     latin_text_detected: bool,
+    backend: str = "pypdf",
 ) -> dict:
     """Build explicit comparison metadata for the Flask extraction UI."""
     raw_equals_corrected = raw_text == corrected_text
@@ -166,11 +167,11 @@ def _summarize_extraction_result(
         display_mode = "raw_only"
     elif not correct_encoding:
         summary = (
-            "Showing direct pypdf extraction only because lipi-aparsoft conversion "
+            f"Showing direct {backend} extraction only because lipi-aparsoft conversion "
             "was disabled for this request."
         )
         tone = "secondary"
-        status_label = "Raw pypdf extraction only"
+        status_label = f"Raw {backend} extraction only"
         status_class = "bg-secondary"
         font_label = ""
         show_font_badge = False
@@ -194,7 +195,7 @@ def _summarize_extraction_result(
         display_mode = "comparison"
     elif scrambled_cleanup_applied:
         summary = (
-            "pypdf already extracted Devanagari text, but the PDF's Unicode mapping was "
+            f"{backend} already extracted Devanagari text, but the PDF's Unicode mapping was "
             "scrambled. lipi-aparsoft repaired broken matra placement, mark spacing, and "
             "other extraction artefacts without running legacy-font glyph conversion."
         )
@@ -208,7 +209,7 @@ def _summarize_extraction_result(
         display_mode = "comparison"
     elif conversion_applied:
         summary = (
-            "pypdf already extracted Devanagari text, but lipi-aparsoft still improved "
+            f"{backend} already extracted Devanagari text, but lipi-aparsoft still improved "
             "that raw extraction with generic Unicode cleanup such as mark-spacing, matra, "
             "and broken-glyph repairs."
         )
@@ -239,8 +240,8 @@ def _summarize_extraction_result(
         display_mode = "comparison"
     else:
         summary = (
-            "pypdf already extracted Devanagari text for this selection. lipi-aparsoft "
-            "did not detect a legacy font, so the Unicode output matches the raw pypdf extraction."
+            f"{backend} already extracted Devanagari text for this selection. lipi-aparsoft did "
+            f"not detect a legacy font, so the Unicode output matches the raw {backend} extraction."
         )
         tone = "secondary"
         status_label = "Unicode / No issues"
@@ -446,6 +447,9 @@ def extract_pdf_text():
         post_process=correct_encoding,
     )
 
+    if converted_result.get("error"):
+        return jsonify({"success": False, "message": converted_result["error"]})
+
     raw_text = raw_result.get("full_text", "")
     corrected_text = converted_result.get("full_text", "")
     raw_has_legacy_encoding, _ = HindiPreprocessor.detect_encoding(raw_text)
@@ -467,6 +471,7 @@ def extract_pdf_text():
         detected_font_type=converted_result.get("detected_font_type", "unknown"),
         correct_encoding=correct_encoding,
         latin_text_detected=latin_text_detected,
+        backend=converted_result.get("backend", "pypdf"),
     )
 
     return jsonify(
