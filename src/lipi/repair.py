@@ -15,6 +15,10 @@ the next consonant; move every ``ि`` that stands before its consonant (``ि�
 be damaged in several places, so repairs are combined; the smallest number of them that
 reaches a known word counts, and at that number there must be only one answer.
 
+A repeated letter that has no half letter before it is weak evidence: ``ययाद`` is याद, but
+नैनन is a word of old poems and not नैन. Such a repair needs more: other damage in the
+word or in the text, a long word, or a common result. See :func:`_is_trusted`.
+
 Two more kinds of damage stand beside a word, not in it:
 
 * a piece of the word before it, repeated after a space (``पृथ्वी ी``, ``शब्द द``). It is
@@ -34,7 +38,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Collection, Dict, List, Optional, Set, Tuple
 
-from lipi.wordlist import default_frequencies, is_known, normalize_word
+from lipi.wordlist import default_frequencies, is_blocked, is_known, normalize_word
 
 WORD_CHARS = "\u0900-\u0963\u0970-\u097f"
 LOST = "\ufffd"
@@ -54,6 +58,16 @@ _CLUSTER = f"(?:{_CONSONANT}\u094d)*{_CONSONANT}"
 # What an engine repeats. A unit never ends in a halant: त्त् in महत्त्व is spelling.
 _UNIT_RE = re.compile(f"{_SIGN}+|(?:{_CLUSTER}|{_VOWEL}){_SIGN_NO_HALANT}*")
 _VOWEL_RE = re.compile(_VOWEL)
+_STARTS_WITH_SIGN_RE = re.compile(f"^{_SIGN}")
+# A half letter that is there twice: प्रश्न्न, शब्द्द, राष्ट्र्राध्यक्ष. After र् the older
+# spelling doubles the letter (कर्त्तव्य, धर्म्म), but never an aspirated one (पदार्थ्थों).
+# In आद्र्रता for आर्द्रता the extra र is the misplaced one, so द्र्र is not read at all.
+_HALF_TWICE_RE = re.compile("(?:(?<!र)|(?=्[खघछझठढथधफभर]))(?<!द(?=्र))(्[क-ह])\\1")
+# A letter with its signs that is there twice after a half letter: धक्कीकी, अज्जीजी.
+_AFTER_HALF_TWICE_RE = re.compile(f"(?<=्)({_CONSONANT}{_SIGN_NO_HALANT}+)\\1")
+# Words where that is the spelling: न्यायालय, व्यायाम, स्नानागार, द्विविमीय.
+_REAL_AFTER_HALF_RE = re.compile("न्याया[^र]|व्यायाम|स्नाना[गदर]|द्विवि")
+_SIGNS_TWICE_RE = re.compile(f"({_SIGN_NO_HALANT}+)\\1")
 _MAX_UNIT = 8
 _DOUBLED_I_RE = re.compile(f"िि({_CLUSTER})(?!{_SIGN})")
 
@@ -82,7 +96,6 @@ _MALFORMED_RE = re.compile(
     "|[^कखगजडढफय]\u093c"  # nukta on a letter that has none
 )
 
-_STARTS_WITH_SIGN_RE = re.compile(f"^{_SIGN}")
 # In चर्चा� the र् is there, so nothing is lost. In चचा� the symbol is the र्.
 _EXTRA_LOST_RE = re.compile(f"(?:[िंँ]|र्{_CLUSTER}ा+){LOST}")
 _LOST_LETTER_RE = re.compile(f"(?<!{_SIGN})(?<!{LOST}){LOST}|^{_SIGN}")
@@ -100,6 +113,14 @@ _AFTER_KYA_YA = frozenset("क्यों कैसे कैसा कैस�
 _NAMES_A_LETTER = frozenset("और या अक्षर अक्षरों वर्ण वर्णों व्यंजन स्वर मात्रा शब्दांश ध्वनि".split())
 _MIN_ECHOES = 3
 
+# Different words with certain damage that show that the whole text is damaged.
+_MIN_DAMAGED = 3
+# Limits for a repair that only drops a repeated letter; see _is_trusted.
+_LONG_WORD = 6
+_COMMON_COUNT = 1200
+_SHORT_LIMITS = {1: 1000, 2: 1000, 3: 20}
+_LETTER_RE = re.compile(f"{_VOWEL}|{_CONSONANT}")
+
 _MIN_DRAWN = 3
 _MAX_STEPS = 6
 _MAX_FORMS = 3000
@@ -107,7 +128,15 @@ _MAX_FORMS = 3000
 
 def single_repairs(word: str) -> Set[str]:
     """Every form that one repair of *word* gives, known or not."""
-    forms: Set[str] = set()
+    return set(_repairs_with_strength(word))
+
+
+def _repairs_with_strength(word: str) -> Dict[str, bool]:
+    """``{form: strong}`` for one repair of *word*.
+
+    Only the drop of a letter that repeats without a half letter before it is weak.
+    """
+    forms: Dict[str, bool] = {}
     for start in range(len(word)):
         for size in range(1, min(_MAX_UNIT, (len(word) - start) // 2) + 1):
             unit = word[start : start + size]
@@ -116,16 +145,49 @@ def single_repairs(word: str) -> Set[str]:
             if start == 0 and _VOWEL_RE.match(unit):
                 continue  # आआआह, ईईजी
             if unit == word[start + size : start + 2 * size] and _UNIT_RE.fullmatch(unit):
-                forms.add(word[:start] + word[start + size :])
+                form = word[:start] + word[start + size :]
+                strong = bool(_STARTS_WITH_SIGN_RE.match(unit)) or word[start - 1 : start] == "्"
+                forms[form] = forms.get(form, False) or strong
+    for match in _HALF_TWICE_RE.finditer(word):
+        forms[word[: match.start()] + match.group(1) + word[match.end() :]] = True
     for match in _DOUBLED_I_RE.finditer(word):
-        forms.add(word[: match.start()] + "ि" + match.group(1) + "ि" + word[match.end() :])
-    forms.discard(word)
+        forms[word[: match.start()] + "ि" + match.group(1) + "ि" + word[match.end() :]] = True
+    forms.pop(word, None)
     return forms
 
 
 def is_malformed(word: str) -> bool:
     """True when *word* has a spelling that no Hindi word has."""
     return bool(_MALFORMED_RE.search(normalize_word(word)))
+
+
+def has_impossible_spelling(word: str) -> bool:
+    """True for :func:`is_malformed` words and for ``प्रश्न्न``, ``चचार्`` and U+FFFD."""
+    word = normalize_word(word)
+    return LOST in word or is_malformed(word) or has_drawn_r(word) or bool(_HALF_TWICE_RE.search(word))
+
+
+def suggest_form(word: str) -> Optional[str]:
+    """*word* without its certain repeats, or None when it has none or the answer is open.
+
+    Certain are a sign that is there twice (``शुद्धगतीीक``), a half letter that is there
+    twice (``भिन्न्न``), and a letter with its signs twice after a half letter
+    (``पोन्नीनी``). The form need not be a known word, so it is for a person to check.
+    """
+    word = normalize_word(word)
+    if LOST in word or _DOUBLED_I_RE.search(word) or _REAL_AFTER_HALF_RE.search(word):
+        return None
+    form = word
+    while True:
+        shorter = _HALF_TWICE_RE.sub(r"\1", form)
+        shorter = _SIGNS_TWICE_RE.sub(r"\1", shorter)
+        shorter = _AFTER_HALF_TWICE_RE.sub(r"\1", shorter)
+        if shorter == form:
+            break
+        form = shorter
+    if form == word or has_impossible_spelling(form) or is_blocked(form):
+        return None
+    return form
 
 
 def looks_damaged(word: str) -> bool:
@@ -191,40 +253,99 @@ def drop_extra_lost(word: str) -> Optional[str]:
 
 
 def find_repairs(
-    word: str, words: Collection[str], drawn_i: bool = False, drawn_r: bool = False
+    word: str,
+    words: Collection[str],
+    drawn_i: bool = False,
+    drawn_r: bool = False,
+    damaged_text: bool = False,
 ) -> Tuple[str, ...]:
     """Known words that the fewest repairs of *word* reach. Empty for a known word.
 
     *drawn_i* and *drawn_r* say that the text stores ``ि`` before its consonant or ``र्``
     after its letter, so that ``किवता`` may be read as ``कविता`` and ``शीषर्क`` as
-    ``शीर्षक``. ``िलए`` and ``चचार्`` show it by themselves.
+    ``शीर्षक``. ``िलए`` and ``चचार्`` show it by themselves. *damaged_text* says that the
+    text has other damaged words (:func:`is_damaged_text`), so that a repeated letter is
+    likely damage too.
     """
+    found = _reach_known(word, words, drawn_i, drawn_r)
+    if not any(found.values()):  # nothing but dropped letters
+        found = {form: False for form in found if _is_trusted(word, form, damaged_text)}
+    return tuple(sorted(found))
+
+
+def _reach_known(
+    word: str, words: Collection[str], drawn_i: bool = False, drawn_r: bool = False
+) -> Dict[str, bool]:
+    """``{known word: strong}`` for the fewest repairs. Strong: not only dropped letters."""
     if LOST in word:
         plain = drop_extra_lost(word)
         if plain is None:
-            return ()
+            return {}
         if is_known(plain, words):
-            return (plain,)
+            return {plain: True}
         word = plain
     if is_known(word, words):
-        return ()
+        return {}
     word = normalize_word(word)
     seen = {word}
-    forms = {word}
+    forms = {word: False}
     for step in range(_MAX_STEPS):
-        forms = {new for form in forms for new in single_repairs(form)}
+        reached: Dict[str, bool] = {}
+        for form, form_strong in forms.items():
+            for new, strong in _repairs_with_strength(form).items():
+                reached[new] = reached.get(new, False) or strong or form_strong
         if step == 0:
-            forms |= drawn_forms(word, drawn_i, drawn_r)
-        forms -= seen
+            reached.update(dict.fromkeys(drawn_forms(word, drawn_i, drawn_r), True))
+        forms = {form: strong for form, strong in reached.items() if form not in seen}
         if not forms:
             break
-        found = sorted(form for form in forms if is_known(form, words))
+        found = {f: s for f, s in forms.items() if is_known(f, words) and not is_blocked(f)}
         if found:
-            return tuple(found)
-        seen |= forms
+            return found
+        seen |= forms.keys()
         if len(seen) > _MAX_FORMS:
             break
-    return ()
+    return {}
+
+
+def _is_trusted(word: str, form: str, damaged_text: bool) -> bool:
+    """May *word* become *form* when that only drops a repeated letter?
+
+    A short result must be a common word in any text: ``टटा`` is not टा. In a text with no
+    other damage a word of up to five letters may be a rare word or a name (नैनन, पूनन),
+    so the result must be common there too. ``य`` never repeats in a Hindi word unless a half
+    letter stands before it. A word that begins with स may have the prefix स- (ससूक्ष्म).
+    """
+    word = normalize_word(word)
+    letters = len(_LETTER_RE.findall(word))
+    count = _count(form)
+    if count is None:
+        return True  # from the caller's own words
+    if count < _SHORT_LIMITS.get(letters, 0):
+        return False
+    if damaged_text:
+        return True
+    if word.startswith("सस"):
+        return False
+    return letters >= _LONG_WORD or count >= _COMMON_COUNT or (letters > 3 and "यय" in word)
+
+
+def _count(word: str) -> Optional[int]:
+    """Web count of *word* in its commoner spelling, None when it is not in the counted list."""
+    counts = default_frequencies()
+    found = [counts[w] for w in (word, word.replace("ँ", "ं")) if w in counts]
+    return max(found, default=None)
+
+
+def is_damaged_text(text: str, words: Collection[str]) -> bool:
+    """True when at least three different words of *text* have damage that is certain."""
+    damaged = 0
+    for word in dict.fromkeys(token.group(0) for token in _TOKEN_RE.finditer(text)):
+        found = _reach_known(word, words)
+        damaged += len(found) == 1 and all(found.values())
+        if damaged >= _MIN_DAMAGED:
+            return True
+    return False
 
 
 @dataclass
@@ -242,15 +363,33 @@ class RepairReport:
         return sum(self.repaired.values())
 
     def unresolved_rows(self, limit: Optional[int] = None) -> List[Dict[str, object]]:
-        """Unresolved words, most frequent first, with the answers that tied."""
+        """Unresolved words, most frequent first.
+
+        ``options`` are known words that one could mean: several that tied, or one that is
+        too weak to use. ``suggestion`` is :func:`suggest_form`: a form that is not in the
+        word list, or None.
+        """
         return [
-            {"word": word, "count": count, "options": list(self.options.get(word, ()))}
+            {
+                "word": word,
+                "count": count,
+                "options": list(self.options.get(word, ())),
+                "suggestion": None if self.options.get(word) else suggest_form(word),
+            }
             for word, count in self.unresolved.most_common(limit)
         ]
 
 
-def repair_text(text: str, words: Collection[str]) -> Tuple[str, RepairReport]:
-    """Repair every damaged word of *text* that has exactly one known answer."""
+def repair_text(
+    text: str, words: Collection[str], damaged_text: Optional[bool] = None
+) -> Tuple[str, RepairReport]:
+    """Repair every damaged word of *text* that has exactly one known answer.
+
+    *damaged_text* is the answer of :func:`is_damaged_text` for the whole document, when
+    *text* is only a part of it. By default *text* is judged alone.
+    """
+    if damaged_text is None:
+        damaged_text = is_damaged_text(text, words)
     report = RepairReport()
     tokens = list(_TOKEN_RE.finditer(text))
     report.tokens_seen = len(tokens)
@@ -259,7 +398,9 @@ def repair_text(text: str, words: Collection[str]) -> Tuple[str, RepairReport]:
     texts = [token.group(0) for token in tokens]
     drawn_i = _stores_drawn(texts, "ि", has_drawn_i, words, known)
     drawn_r = _stores_drawn(texts, "र्", has_drawn_r, words, known)
-    repairs = lru_cache(maxsize=None)(lambda word: find_repairs(word, words, drawn_i, drawn_r))
+    repairs = lru_cache(maxsize=None)(
+        lambda word: find_repairs(word, words, drawn_i, drawn_r, damaged_text)
+    )
 
     def answer(word: str) -> Optional[str]:
         """The word itself when known, its only repair, or None."""
@@ -285,8 +426,9 @@ def repair_text(text: str, words: Collection[str]) -> Tuple[str, RepairReport]:
                     new = _repair_beside_lost(word, answer) if LOST in word else word
                     if looks_damaged(word):
                         report.unresolved[new] += 1
-                        if repairs(word):
-                            report.options[word] = repairs(word)
+                        options = tuple(sorted(_reach_known(word, words, drawn_i, drawn_r)))
+                        if options:
+                            report.options[word] = options
         while index + used in echoes:
             used += 1
         end = tokens[index + used - 1].end()

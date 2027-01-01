@@ -79,3 +79,31 @@ REPEATED_UNIT_WORDS = frozenset(
     काननपुर मंडूकक थाथा थाथू मिट्टू वीथी वीथियाँ वीथियों
     """.split()
 )
+
+# Right words of the school books, mostly names and rare forms, that web text has too
+# seldom. From the check of the stored book texts of 1 January 2027.
+BOOK_WORDS = frozenset(
+    """
+    मुस्काते मुस्काना मुस्काएँ धक्की छुप्पम फुग्गा फुग्गे त्यागो रग्घू रक्खो चक्खो धन्नु ब्याई मस्ताने अज्जी
+    अयोध्यासिंह पुन्नालाल महाविष्णु वेण्ण चॆल्लॆलु कोसियुस्को पोन्नी चित्तप्पा अच्चम्मा कदलक्का एरोम्बा
+    श्यामपट् व्यासमु उपन्यासम् वासस्थान क्लोय फैक्टो त्रिज्याओं शुद्धगतिक नाइडेरिया
+    """.split()
+)
+
+# Damaged spellings that web text has often enough to be in the frequency list. As known
+# words they would never be repaired. The right word is in the list for each.
+LIST_TYPOS = frozenset(
+    """
+    अधिग्र्रहण क्षतिग्र्रस्त डिग्र्री कांग्र्रेस आग्र्रह कार्र्रवाई प्रोग्र्राम ग्र्राम ग्र्रुप राष्ट्र्रीय इन्फ्रास्ट्र्रक्चर
+    प्र्रदेश ग्र्राहकों ग्र्रामीण अग्र्रवाल वित्त्तीय
+    """.split()
+)
+
+# Obscene words. A correction never produces one; see lipi.wordlist.is_blocked.
+BLOCKED_WORDS = frozenset(
+    """
+    लंड लंडों गांड गांडू चूत चूतों चूतड़ चूतड़ों चूतिया चूतिये चूतिए चूतियों चूची चूचे चूचा चूचियों चूचियाँ लौड़ा लौड़े लौड़ों लवड़ा लवड़े
+    चोद चोदा चोदी चोदे चोदो चोदना चोदने चोदनी चोदता चोदती चोदते चोदकर चोदूंगा चोद्ते चुदाई चुदवाना चुदना
+    मादरचोद बहनचोद भोसड़ी भोसड़ा भोसड़ीके रंडी रंडियों रंडियाँ रांड झांट झांटें झांटों छिनाल
+    """.split()
+)

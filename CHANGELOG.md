@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.1.3] - 2027-01-01
+
+### Added
+- A half letter that is there twice is repaired: `प्रश्न्न`, `शब्द्द`, `पदार्थ्थों`, `राष्ट्र्राध्यक्ष`. After `र्` it is an older spelling and stays (`कर्त्तव्य`, `धर्म्म`).
+- 35 words of the school books that were not in the word list (`मुस्काते`, `धक्की`, `फुग्गा`, `अज्जी`, `त्रिज्याओं`, `कोसियुस्को`, ...).
+- `suggestion` in each row of `correction_stats["unresolved"]`: the form without its certain repeats, when no known word fits (`चिन्नीनी`: `चिन्नी`). The text itself is not changed.
+- `damaged_text` for `repair_text`, `find_repairs` and `HindiLexiconCorrector.correct_text`, and `lipi.repair.is_damaged_text`.
+- `HindiLexiconCorrector(impossible_only=True)`.
+
+### Changed
+- A plain letter that is there twice (`नैनन`, `पूनन`, `आइसस`, `टिककी`) is dropped only with more reason: other certain damage in the word or in three words of the text, a word of six letters or more, a common result, or a doubled `य`. A two-letter word needs a common result in any text (`ठठी`, `टटा`). A rare word given alone (`निककुंज`) now stays; in a damaged chapter it is still repaired. `extract_unicode_text` judges the whole PDF, not each page.
+- After the `safe` repairs, `aggressive` changes only words with a spelling that no Hindi word has, so `प्ररोह`, `सत्ययुग` and `कोरिंगा` stay. It no longer makes a fuzzy guess when the repeat is certain. Text converted from a legacy font is treated as before.
+- `options` in an unresolved row can hold one known word that was too weak to use.
+
+### Fixed
+- No correction, in any mode or corrector, produces an obscene word.
+- 16 damaged spellings in the word list (`कांग्र्रेस`, `राष्ट्र्रीय`) no longer count as known words, so they are repaired.
+
 ## [1.1.2] - 2026-12-25
 
 ### Added

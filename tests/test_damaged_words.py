@@ -42,27 +42,18 @@ KEEP = """
     पच्छिमी रुककर समझ हमला जानना बनने ममता अध्ययन गगन तत्व पूक्कलम पत्ता गद्दी सत्तर बच्चा
 """.split()
 
-# The name is not in the word list, so the rule leaves the word and reports it.
-NOT_IN_LIST = {"पुन््ननाालाल"}
-
 
 def _clean(mode, text, **kwargs):
     return clean_extracted_text(text, correction_mode=mode, **kwargs)["cleaned_text"]
 
 
-def _rows(rows):
-    reason = "the answer is a name that is not in the word list"
-    mark = pytest.mark.xfail(reason=reason, strict=True)
-    return [pytest.param(*r, marks=mark if r[0] in NOT_IN_LIST else ()) for r in rows]
-
-
 @pytest.mark.parametrize("mode", ["safe", "aggressive"])
-@pytest.mark.parametrize("damaged, page", _rows(REPAIR))
+@pytest.mark.parametrize("damaged, page", REPAIR)
 def test_repairs(mode, damaged, page):
     assert _clean(mode, damaged) == page
 
 
-@pytest.mark.parametrize("damaged, page", _rows(r for r in REPAIR if " " not in r[0]))
+@pytest.mark.parametrize("damaged, page", [row for row in REPAIR if " " not in row[0]])
 def test_candidates_repair(damaged, page):
     assert correct_text(damaged)[0] == page
 
@@ -80,20 +71,20 @@ def test_candidates_keep(word):
 
 @pytest.mark.parametrize("mode", ["safe", "aggressive"])
 def test_repairs_inside_a_sentence(mode):
-    damaged = " ".join(row[0] for row in REPAIR if row[0] not in NOT_IN_LIST) + "।"
-    page = " ".join(row[1] for row in REPAIR if row[0] not in NOT_IN_LIST) + "।"
+    damaged = " ".join(row[0] for row in REPAIR) + "।"
+    page = " ".join(row[1] for row in REPAIR) + "।"
     assert _clean(mode, damaged) == page
 
 
 def test_word_not_in_the_list_is_reported_then_repaired_with_a_user_list(tmp_path):
-    damaged = "पुन््ननाालाल"
+    damaged = "चिन््नीनी"
     result = clean_extracted_text(damaged)
     assert result["cleaned_text"] == damaged
     assert [row["word"] for row in result["correction_stats"]["unresolved"]] == [damaged]
 
     names = tmp_path / "names.txt"
-    names.write_text("पुन्नालाल", encoding="utf-8")
-    assert _clean("safe", damaged, lexicon_path=str(names)) == "पुन्नालाल"
+    names.write_text("चिन्नी", encoding="utf-8")
+    assert _clean("safe", damaged, lexicon_path=str(names)) == "चिन्नी"
 
 
 @pytest.mark.parametrize("separator", ["\n", " "])

@@ -17,6 +17,7 @@ from pypdf import PdfReader
 from lipi.correction import HindiLexiconCorrector, build_contextual_lexicon
 from lipi.pdf_backends import has_unicode_devanagari, read_pages
 from lipi.preprocessor import HindiPreprocessor
+from lipi.repair import is_damaged_text
 
 logger = logging.getLogger(__name__)
 
@@ -91,11 +92,11 @@ def _summarize_correction_stats(page_stats: Dict[int, Dict[str, Any]]) -> Dict[s
     total_considered = 0
     corrections = []
     unresolved: Counter = Counter()
-    options: Dict[str, list] = {}
+    answers: Dict[str, Dict[str, Any]] = {}
     for stats in page_stats.values():
         for row in stats.get("unresolved", []):
             unresolved[row["word"]] += row["count"]
-            options[row["word"]] = row["options"]
+            answers[row["word"]] = {"options": row["options"], "suggestion": row["suggestion"]}
         total_corrected += stats.get("corrected_tokens", 0)
         total_considered += stats.get("tokens_considered", 0)
         for correction in stats.get("corrections", []):
@@ -109,7 +110,7 @@ def _summarize_correction_stats(page_stats: Dict[int, Dict[str, Any]]) -> Dict[s
         "corrections": corrections,
         "unresolved_tokens": sum(unresolved.values()),
         "unresolved": [
-            {"word": word, "count": count, "options": options[word]}
+            {"word": word, "count": count, **answers[word]}
             for word, count in unresolved.most_common()
         ],
     }
@@ -268,9 +269,11 @@ def extract_unicode_text(
                     result["contextual_lexicon_size"] = len(contextual_words)
                 result["effective_lexicon_size"] = len(corrector.lexicon)
 
+                # A page can be too short to show that the file is damaged.
+                damaged_text = is_damaged_text("\n".join(pages_text.values()), corrector.lexicon)
                 page_correction_stats: Dict[int, Dict[str, Any]] = {}
                 for page_num, page_text in pages_text.items():
-                    correction = corrector.correct_text(page_text)
+                    correction = corrector.correct_text(page_text, damaged_text=damaged_text)
                     pages_text[page_num] = correction["text"]
                     page_correction_stats[page_num] = correction["stats"]
 

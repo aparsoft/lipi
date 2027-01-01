@@ -40,7 +40,7 @@ def test_two_answers_leave_the_word_and_report_both():
     assert text == damaged
     assert report.repaired_count == 0
     assert report.unresolved_rows() == [
-        {"word": damaged, "count": 1, "options": ["सतता", "ससता"]}
+        {"word": damaged, "count": 1, "options": ["सतता", "ससता"], "suggestion": None}
     ]
 
 

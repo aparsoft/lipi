@@ -29,7 +29,7 @@ def clean_extracted_text(
         correction_mode: ``"none"`` (fixed rules only), ``"safe"`` (a word changes only
             when it is not a known word and exactly one repair gives a known word),
             or ``"aggressive"`` (safe, then the ज/ि and stray-ि repairs and bounded
-            fuzzy matches for words that are still damaged). No mode changes a word
+            fuzzy matches; in Unicode text only for words with an impossible spelling). No mode changes a word
             that is in the word list.
         lexicon_path: Optional file with extra Hindi lexicon words.
         contextual_texts: Optional related texts from the same corpus/book used to
@@ -95,6 +95,8 @@ def clean_extracted_text(
             lexicon_path=lexicon_path,
             max_distance=max_distance,
             repairs_only=correction_mode == "safe",
+            impossible_only=effective_font_type
+            not in ("krutidev", "chanakya", "walkman_chanakya"),
         )
 
         if contextual_texts is not None or bootstrap_lexicon:

@@ -9,8 +9,16 @@ import re
 from collections import Counter, defaultdict
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
-from lipi.repair import LOST, find_repairs, is_malformed, looks_damaged, repair_text
-from lipi.wordlist import default_words, is_known, normalize_word
+from lipi.repair import (
+    LOST,
+    find_repairs,
+    has_impossible_spelling,
+    is_malformed,
+    looks_damaged,
+    repair_text,
+    suggest_form,
+)
+from lipi.wordlist import default_words, is_blocked, is_known, normalize_word
 
 _WORD_RE = re.compile("[\u0900-\u0963\u0970-\u097f]+")
 # With U+FFFD, so that क�ा is one damaged word and not the words क and ा.
@@ -144,6 +152,7 @@ class HindiLexiconCorrector:
         lexicon_path: Optional[str] = None,
         max_distance: int = 2,
         repairs_only: bool = False,
+        impossible_only: bool = False,
     ) -> None:
         """
         Args:
@@ -151,7 +160,10 @@ class HindiLexiconCorrector:
             lexicon_path: Extra words, added to the bundled word list.
             max_distance: Edit distance for fuzzy matches; 0 turns them off.
             repairs_only: Only the repairs of :mod:`lipi.repair` (the "safe" mode).
+            impossible_only: After those, change only words with a spelling that no Hindi
+                word has. For Unicode text, where any other unknown word may be right.
         """
+        self.impossible_only = impossible_only
         self.max_distance = max_distance
         self.repairs_only = repairs_only
         self.lexicon: Set[str] = set(lexicon_words or load_lexicon_words(lexicon_path))
@@ -259,8 +271,8 @@ class HindiLexiconCorrector:
         exact_candidate = self._suggest_exact(token)
         if exact_candidate or self.max_distance <= 0:
             return exact_candidate
-        if find_repairs(token, self.lexicon):
-            return None  # several repairs fit: a fuzzy match would be a guess
+        if find_repairs(token, self.lexicon) or suggest_form(token):
+            return None  # several repairs fit, or the word is not in the list: no guess
 
         normalized = _normalize_lookup_token(token)
         if (
@@ -338,8 +350,11 @@ class HindiLexiconCorrector:
         self,
         text: str,
         min_token_length: int = 4,
+        damaged_text: Optional[bool] = None,
     ) -> Dict[str, object]:
         """Correct damaged tokens with lexicon-guided replacements.
+
+        *damaged_text*: see :func:`lipi.repair.repair_text`.
 
         ``stats["unresolved"]`` lists damaged-looking words that were left alone
         because no repair, or more than one, gave a known word.
@@ -357,7 +372,7 @@ class HindiLexiconCorrector:
         if not text:
             return {"text": text, "stats": stats}
 
-        text, report = repair_text(text, self.lexicon)
+        text, report = repair_text(text, self.lexicon, damaged_text)
         changed = Counter(report.repaired)
 
         if not self.repairs_only:
@@ -367,13 +382,16 @@ class HindiLexiconCorrector:
                 token = match.group(0)
                 if LOST in token:
                     return token
+                # A word that could be right is left alone (प्ररोह is not परोह).
+                if self.impossible_only and not has_impossible_spelling(token):
+                    return token
                 if token not in answers:
                     answer = self._suggest_exact(token)
                     if answer is None and self._should_consider(token, min_token_length):
                         answer = self._suggest(token)
                     answers[token] = answer
                 answer = answers[token]
-                if not answer or answer == token:
+                if not answer or answer == token or is_blocked(answer):
                     return token
                 changed[(token, answer)] += 1
                 report.unresolved.pop(token, None)

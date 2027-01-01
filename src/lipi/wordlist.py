@@ -12,7 +12,13 @@ from functools import lru_cache
 from importlib import resources
 from typing import Collection, Dict, FrozenSet
 
-from lipi._lexicon import DEFAULT_HINDI_LEXICON, REPEATED_UNIT_WORDS
+from lipi._lexicon import (
+    BLOCKED_WORDS,
+    BOOK_WORDS,
+    DEFAULT_HINDI_LEXICON,
+    LIST_TYPOS,
+    REPEATED_UNIT_WORDS,
+)
 
 FREQ_DICTIONARY = "data/hindi_freq.txt"
 
@@ -38,8 +44,25 @@ def default_frequencies() -> Dict[str, int]:
 @lru_cache(maxsize=1)
 def default_words() -> FrozenSet[str]:
     """Every word of the bundled list plus the hand-made textbook words."""
-    extra = (normalize_word(word) for word in DEFAULT_HINDI_LEXICON | REPEATED_UNIT_WORDS)
-    return frozenset(default_frequencies()).union(extra)
+    by_hand = DEFAULT_HINDI_LEXICON | REPEATED_UNIT_WORDS | BOOK_WORDS
+    extra = {normalize_word(word) for word in by_hand}
+    return frozenset(default_frequencies().keys() - LIST_TYPOS | extra)
+
+
+@lru_cache(maxsize=1)
+def _blocked_forms() -> FrozenSet[str]:
+    return frozenset(_plain(word) for word in BLOCKED_WORDS)
+
+
+def _plain(word: str) -> str:
+    """One spelling for ण्ड and ंड, ँ and ं, ड़ and ड."""
+    word = unicodedata.normalize("NFD", normalize_word(word)).replace("\u093c", "")
+    return word.replace("ँ", "ं").replace("ण्", "ं")
+
+
+def is_blocked(word: str) -> bool:
+    """True for an obscene word. No correction may ever produce one."""
+    return _plain(word) in _blocked_forms()
 
 
 def is_known(word: str, words: Collection[str]) -> bool:

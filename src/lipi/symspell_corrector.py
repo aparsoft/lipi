@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from importlib import resources
 from typing import Dict, Iterable, List, Optional, Tuple
 
-from lipi.wordlist import FREQ_DICTIONARY, default_words, is_known
+from lipi.wordlist import FREQ_DICTIONARY, default_words, is_blocked, is_known
 
 logger = logging.getLogger(__name__)
 
@@ -192,7 +192,7 @@ class SymSpellHindiCorrector:
                 return token
             stats.tokens_considered += 1
             suggestion = self.suggest(token)
-            if not suggestion or suggestion[0] == token:
+            if not suggestion or suggestion[0] == token or is_blocked(suggestion[0]):
                 return token
             stats.tokens_corrected += 1
             if len(stats.corrections) < max_recorded_corrections:

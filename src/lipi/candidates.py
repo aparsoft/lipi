@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from lipi.repair import drawn_forms, find_repairs, single_repairs
-from lipi.wordlist import default_words, is_known
+from lipi.wordlist import default_words, is_blocked, is_known
 
 # Not the pieces of a word that lost a letter (U+FFFD): क�ा is not the words क and ा.
 _WORD_RE = re.compile(
@@ -365,7 +365,11 @@ def correct_text(
         stats.tokens_seen += 1
         if known(token):
             return token
-        candidates = [c for c in generate_token_candidates(token, rules) if known(c.text)]
+        candidates = [
+            c
+            for c in generate_token_candidates(token, rules)
+            if known(c.text) and not is_blocked(c.text)
+        ]
         if len(candidates) > 1 and not can_choose:
             repairs = find_repairs(token, words)
             candidates = [c for c in candidates if repairs == (c.text,)]

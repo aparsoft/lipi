@@ -47,10 +47,10 @@ This toolkit detects that situation and applies a character-level reverse-mappin
 | **Conversion is ~85-92% accurate** | KrutiDev glyph mapping is context-free. Some characters (e.g. `k`) can be the `ा` matra *or* part of a consonant cluster. Perfect accuracy requires a context-aware parser or an LLM correction pass. |
 | **PDF fonts are NOT re-encoded** | `split_pdf()` copies pages byte-for-byte. The output PDFs will still render correctly in viewers, but the underlying bytes remain in the legacy encoding. Use `extract_unicode_text()` when you need the text, not the file. |
 | **Chanakya support is partial** | The Chanakya mapping covers the most common characters. Documents using uncommon ligatures or regional variants may need manual review. |
-| **A repair needs the right word in the list** | A name or rare word that is not in the list stays damaged and is reported in `correction_stats["unresolved"]`. Add your own words with `lexicon_path`. |
+| **A repair needs the right word in the list** | A name or rare word that is not in the list stays damaged and is reported in `correction_stats["unresolved"]`, with a `suggestion` when the repeat is certain. Add your own words with `lexicon_path`. |
 | **A few repairs are wrong** | When the right word is missing from the list and another word is one repair away, that word is chosen (`नववाबों` becomes `नवाबों`; the page has `नव्वाबों`). `correction_stats["corrections"]` shows a sample of the changes. |
 | **Some damage is not repaired** | When the PDF reader loses a letter (`क�ा` for `कक्षा`), or a word is not in the word list, the damage stays and is reported. A repeated piece that is also a word stays too: `मन न में`, `व्यवस्था था`. |
-| **Some words need a whole page** | `िलए` and `चचार्` show their damage. `किवता` for `कविता` and `शीषर्क` for `शीर्षक` do not. Such a word is changed only when most words with that sign in the same text are damaged, so clean whole pages, not single words. |
+| **Some words need a whole page** | `िलए` and `चचार्` show their damage. `किवता` for `कविता` and `शीषर्क` for `शीर्षक` do not. Such a word is changed only when most words with that sign in the same text are damaged, so clean whole pages, not single words. The same holds for a repeated letter in a rare word (`निककुंज` for `निकुंज`). |
 | **English inside legacy-font text is a guess** | KrutiDev stores Hindi as Latin letters, so `us` is both English and `ने`. Links and e-mail addresses are always kept. English words are kept when they are common or stand next to other English words, so a rare English word alone in a Hindi line can still be converted. |
 | **Aggressive correction is heuristic** | Its fuzzy pass works only on words that are still damaged, but check the output on important documents. |
 
@@ -155,7 +155,7 @@ print(result["cleaned_text"])
 # स्वामी जी ने याद दिया
 # चिड़ियाँ और प्रश्न
 print(result["correction_stats"]["unresolved"])
-# damaged words left alone: [{"word": ..., "count": ..., "options": [...]}]
+# damaged words left alone: [{"word": ..., "count": ..., "options": [...], "suggestion": ...}]
 ```
 
 ### Batch-clean a corpus you already extracted
@@ -187,8 +187,8 @@ This is the intended path when you already have text for lakhs of PDFs and want 
 ### Choose a correction mode
 
 - `none`: conversion and fixed cleanup rules only.
-- `safe` (default): a word is changed only when it is not a known word and exactly one repair gives a known word. The repairs are: remove a repeated sign, consonant or syllable; move a doubled `ि` to the next consonant; move `ि` behind its consonant when the PDF put it in front (`िलए` for `लिए`), and `र्` in front of its letter when the PDF put it after (`चचार्` for `चर्चा`); join a word that was split by a space; take out a piece that repeats the end of the word before it (`पृथ्वी ी`, `शब्द द`); remove U+FFFD after `ि`, `ं`, `ँ` or a syllable like `र्चा` (`वि�भाज्य`, `चर्चा�`). Everything else is left and reported.
-- `aggressive`: `safe`, then more repairs and fuzzy matches for words that are still damaged. Check the output.
+- `safe` (default): a word is changed only when it is not a known word and exactly one repair gives a known word. The repairs are: remove a repeated sign, half letter, consonant or syllable; move a doubled `ि` to the next consonant; move `ि` behind its consonant when the PDF put it in front (`िलए` for `लिए`), and `र्` in front of its letter when the PDF put it after (`चचार्` for `चर्चा`); join a word that was split by a space; take out a piece that repeats the end of the word before it (`पृथ्वी ी`, `शब्द द`); remove U+FFFD after `ि`, `ं`, `ँ` or a syllable like `र्चा` (`वि�भाज्य`, `चर्चा�`). Everything else is left and reported. A plain letter that repeats (`नैनन`) may be a real word, so it is dropped only when the text has other damage, the word is long, or the result is a common word.
+- `aggressive`: `safe`, then more repairs and fuzzy matches. In Unicode text they touch only words with a spelling that no Hindi word has. Some of them are guesses, so do not use it on text that nobody checks.
 
 No mode changes a word that is in the word list. Add names and rare words with `lexicon_path="my_words.txt"` (any text file; every Hindi word in it counts).
 
